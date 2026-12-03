@@ -548,6 +548,7 @@ e.g. Mokgolane Daisy Mamadidi, ID 9304040204080, 079 787 1076, Unit 8 Olive Ridg
     <div class="row" style="margin-top:9px">
       <button class="primary" onclick="extractFromDocs()">Extract again</button>
       <button id="btn-combine" onclick="imagesToOnePdf()" style="display:none">Images &rarr; one PDF</button>
+      <button onclick="downloadAllDocs()" title="Each document as its own PDF, named Property - Tenant - Document">Download all, named</button>
       <button onclick="clearDocs()">Clear</button>
     </div>
     <p class="flash" id="upflash"></p>
@@ -2523,6 +2524,7 @@ const DOCTYPES={
   payslip:{label:"Payslip",tint:"#5f5e5a"},
   bankconf:{label:"Bank confirmation letter",tint:"#5f5e5a"},
   municipal:{label:"Municipal statement",tint:"#5f5e5a"},
+  proof:{label:"Proof of residence",tint:"#5f5e5a"},
   bank:{label:"Bank statement",tint:"#5f5e5a"},
   other:{label:"Other document",tint:"#8a8a84"}
 };
@@ -2537,6 +2539,8 @@ function classify(text,name){
      ((has("BASIC SALARY")||has("GROSS PAY")||has("TOTAL EARNINGS"))&&(has("DEDUCTIONS")||has("NET PAY"))))return"payslip";
   if(has("CONFIRMATION OF BANKING")||has("BANK CONFIRMATION")||has("ACCOUNT CONFIRMATION")||has("CONFIRMATION OF ACCOUNT")||
      (has("CONFIRM")&&has("ACCOUNT HOLDER")&&has("BRANCH")))return"bankconf";
+  if(has("PROOF OF RESIDENCE")||has("CONFIRMATION OF RESIDENCE")||has("PROOF OF ADDRESS")||has("CONFIRMATION OF ADDRESS")||
+     has("RESIDENTIAL ADDRESS CONFIRMATION"))return"proof";
   const bankish=has("BANK STATEMENT")||has("AVAILABLE BALANCE")||(has("OPENING BALANCE")&&has("CLOSING BALANCE"));
   if(has("MUNICIPALITY")&&(has("RATES")||has("REFUSE")||has("SEWERAGE")||has("ERF"))&&!bankish)return"municipal";
   if(bankish||has("STATEMENT OF ACCOUNT"))return"bank";
@@ -2546,6 +2550,7 @@ function classify(text,name){
   if(fn("APPLICATION"))return"application"; if(fn("MANDATE"))return"mandate"; if(fn("LEASE"))return"lease";
   if(fn("QUOTE")||fn("QUOTATION"))return"quote"; if(fn("PAYSLIP")||fn("PAY SLIP"))return"payslip";
   if(fn("CONFIRMATION")||fn("BANK LETTER"))return"bankconf"; if(fn("MUNICIPAL")||fn("RATES"))return"municipal";
+  if(fn("RESIDENCE")||fn("PROOF OF ADDRESS"))return"proof";
   if(fn("STATEMENT"))return"bank"; if(/(^|[\s_.-])(ID|SMART ?ID|IDENTITY)([\s_.-]|$)/.test(f))return"id";
   return"other";
 }
@@ -3096,7 +3101,7 @@ function crossFill(){
 
 const EXTRACTORS={application:exApplication,lease:exLease,mandate:exMandate,quote:exQuote,id:exId,
   payslip:exPayslip,bankconf:exBankConf,municipal:exMunicipal,bank:exBank,other:exGeneric};
-const ORDER=["application","lease","mandate","quote","id","payslip","bankconf","municipal","bank","other"];
+const ORDER=["application","lease","mandate","quote","id","payslip","bankconf","municipal","proof","bank","other"];
 
 /* ---- run extraction and report what happened ---- */
 const TABOF=id=>/^a_/.test(id)?'Application':/^m_(owner|ownerreg|cell|tel|email|paddr)$/.test(id)?'Owner':/^m_/.test(id)?'Mandate':
@@ -3155,7 +3160,7 @@ function renderViewerList(){
     const ty=DOCTYPES[d.type]||DOCTYPES.other;
     return '<div class="chk" style="padding:4px 0"><button style="width:100%;text-align:left;font-size:11.5px;'+
       (i===SELDOC?'background:#1f7a44;color:#fff;border-color:#1f7a44':'')+
-      '" onclick="openDoc('+i+')">'+esc(d.name.slice(0,30))+
+      '" onclick="openDoc('+i+')">'+esc(docFileName(d).slice(0,44))+
       '<div style="font-size:11px;opacity:.75">'+ty.label+'</div></button></div>';
   }).join('');
 }
@@ -3239,6 +3244,7 @@ function autoTickDocs(){           // only ever ticks; you untick
   if(DOCS.some(d=>d.type==='id'&&idMatch(d).state==='match'))setCK('chk_t_id',true);
   if((c.payslip||0)>=3)setCK('chk_t_pay',true);
   if((c.bank||0)>=3)setCK('chk_t_bank',true);
+  if(c.proof||c.municipal)setCK('chk_t_proof',true);
 }
 function bindIntake(inp){
   const id=inp.dataset.bind, e=EL(id); if(!e)return;
@@ -3275,7 +3281,7 @@ function intakeCard(){
       row('chk_t_id','ID copy / company CIPC',idRowNote())+
       row('chk_t_pay','Latest 3 months payslips',cnt('payslip',3))+
       row('chk_t_bank','Latest 3 months bank statements',cnt('bank'))+
-      row('chk_t_proof','Proof of residence','')+
+      row('chk_t_proof','Proof of residence',cnt('proof')+(c.municipal?' · municipal statement':''))+
       row('chk_t_fee','Credit check fee paid','')+
       '<p class="hint" style="margin:6px 0 0">Ticks are set when the files arrive; untick anything that isn’t right. Wrong document type? Change it on the file below.</p>'+
     '</div></div>';
@@ -3522,7 +3528,7 @@ function restoreData(f){
 
 /* ---- step 3: the TPN pack for Zanele (one PDF: summary, form, ID, payslips, statements) ---- */
 const MANAGER={name:'Zanele',email:'rentals@betgroup.co.za'};
-const PACKORDER=['application','id','payslip','bank','municipal','other'];
+const PACKORDER=['application','id','payslip','bank','municipal','proof','other'];
 const packDocs=()=>DOCS.filter(d=>PACKORDER.includes(d.type)&&(d.file||d.img)).slice()
   .sort((a,b)=>PACKORDER.indexOf(a.type)-PACKORDER.indexOf(b.type));
 const tenantName=()=>(V('a_first')+' '+V('a_last')).trim()||V('l_tenant')||'Tenant';
@@ -3562,13 +3568,14 @@ async function summaryPage(pdf,L){
     sc.flags.forEach(f=>line('! '+f));sc.good.forEach(f=>line('OK  '+f))}
   if(V('s_note')){y-=8;line('Agent note',{b:1,sz:12,gap:2});line(V('s_note'))}
   y-=8; line('Documents in this pack',{b:1,sz:12,gap:2});
-  packDocs().forEach((d,i)=>line((i+1)+'.  '+(DOCTYPES[d.type]||DOCTYPES.other).label+'  -  '+d.name));
+  packDocs().forEach((d,i)=>line((i+1)+'.  '+docFileName(d)));
   line('Screening aid prepared by the agent from the documents supplied. Not a credit assessment.',{sz:8,c:L.rgb(0.5,0.5,0.5)});
 }
-async function rasterInto(pdf,bytes,label){       // locked PDFs (bank statements): copy the pages as pictures
+async function rasterInto(pdf,bytes,label,range){       // locked PDFs (bank statements): copy the pages as pictures
   const lib=await loadPdfJs(); const src=await lib.getDocument({data:bytes}).promise;
-  for(let i=1;i<=src.numPages;i++){
-    upflash('Adding '+label+' page '+i+' of '+src.numPages+'…');
+  const a=range?range[0]+1:1, b=range?Math.min(range[1]+1,src.numPages):src.numPages;
+  for(let i=a;i<=b;i++){
+    upflash('Adding '+label+' page '+(i-a+1)+' of '+(b-a+1)+'…');
     const p=await src.getPage(i), v1=p.getViewport({scale:1}), vp=p.getViewport({scale:1.45});
     const cv=document.createElement('canvas');cv.width=Math.round(vp.width);cv.height=Math.round(vp.height);
     const cx=cv.getContext('2d');cx.fillStyle='#fff';cx.fillRect(0,0,cv.width,cv.height);
@@ -3587,14 +3594,9 @@ async function buildPack(){
   await summaryPage(pdf,L);
   const skipped=[];
   for(const d of packDocs()){
-    upflash('Adding '+d.name+'…');
+    upflash('Adding '+docFileName(d)+'…');
     try{
-      if(d.img&&!d.file?.name?.match(/\.pdf$/i)){await imageInto(pdf,d.img.dataURL);continue}
-      const bytes=new Uint8Array(await d.file.arrayBuffer());
-      if(/\.pdf$/i.test(d.file.name)||d.file.type==='application/pdf'){
-        try{const src=await L.PDFDocument.load(bytes);(await pdf.copyPages(src,src.getPageIndices())).forEach(p=>pdf.addPage(p))}
-        catch(e){await rasterInto(pdf,bytes.slice(),d.name)}
-      }else skipped.push(d.name);
+      if(!(await addDocPages(pdf,L,d)))skipped.push(docFileName(d));
     }catch(e){console.error('pack',d.name,e);skipped.push(d.name)}
   }
   const out=await pdf.save();
@@ -3605,7 +3607,7 @@ function packEmail(){
   const subject='TPN check - '+n+(V('ref')?' - '+V('ref'):'');
   const body='Hi '+MANAGER.name+',\n\nPlease run a TPN check on '+n+' for '+(V('ref')||'the unit')+(sc.rent?' ('+money(sc.rent)+' pm)':'')+
     '. The application and supporting documents are attached as one PDF.\n\n'+screeningText()+
-    '\n\nDocuments attached:\n'+docs.map(d=>'- '+(DOCTYPES[d.type]||DOCTYPES.other).label+': '+d.name).join('\n')+
+    '\n\nDocuments attached:\n'+docs.map(d=>'- '+docFileName(d)).join('\n')+
     (docs.some(d=>d.type==='payslip')?'':'\n(No payslips received yet.)')+'\n\nThank you,\n'+agentName()+'\nEmmunah Real Estate\n'+agentEmail();
   return{subject,body};
 }
@@ -3646,7 +3648,7 @@ function renderUpload(){
   if(!EL('intake')){b.innerHTML='<div style="max-width:780px" id="intake"></div><div id="vbody"></div>';VBKEY=''}
   const ib=EL('intake');
   if(!ib.contains(document.activeElement))ib.innerHTML=intakeCard()+screenCard();
-  const d=DOCS[SELDOC], key=DOCS.length+'|'+SELDOC+'|'+(d?d.name+d.type+(d.report||''):'');
+  const d=DOCS[SELDOC], key=DOCS.length+'|'+SELDOC+'|'+(d?d.name+d.type+docFileName(d)+(d.report||''):'');
   if(key!==VBKEY){VBKEY=key;renderViewerBody(EL('vbody'))}
 }
 function renderViewerBody(b){
@@ -3672,8 +3674,14 @@ function renderViewerBody(b){
     '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'+others+'</div>'+
     '<div style="background:#fff;border:1px solid #e0e0db;border-radius:10px;padding:16px 18px;margin-bottom:12px">'+
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">'+
-        '<div><div style="font-size:16px;font-weight:600">'+esc(d.name)+'</div>'+
-        '<div style="font-size:11.5px;color:#8a8a84;margin-top:2px">'+esc(d.note)+'</div></div>'+typeSel+
+        '<div style="flex:1;min-width:240px"><input value="'+esc(docFileName(d))+'" onchange="renameDoc('+SELDOC+',this.value)" title="File name — edit to override; clear it to go back to the automatic name" style="font-size:15px;font-weight:600;width:100%">'+
+        '<div style="font-size:11.5px;color:#8a8a84;margin-top:3px">'+esc(d.note)+(d.orig?' · from “'+esc(d.orig)+'”'+(d.part?' '+esc(d.part):''):'')+'</div></div>'+typeSel+
+      '</div>'+
+      '<div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">'+
+        '<button onclick="downloadDoc('+SELDOC+')">Download as named</button>'+
+        (d.texts&&d.texts.length>1?'<span style="font-size:11.5px;color:#555;margin-left:6px">New document starts at page</span>'+
+          '<input id="splitat" placeholder="e.g. 3, 6" style="width:90px;font-size:12px;padding:4px 6px">'+
+          '<button onclick="splitDocAt('+SELDOC+',EL(\'splitat\').value)" title="Pages of this file, counted from 1">Split</button>':'')+
       '</div>'+
       '<div style="margin-top:12px;display:flex;gap:6px;flex-wrap:wrap">'+
         (d.text?'<button class="primary" onclick="extractThisDoc()">'+(isApp?'Extract tenant details from this form':'Extract from this document')+'</button>'+
@@ -3697,6 +3705,130 @@ function extractThisDoc(force){
   d.report=fillReport(F); viewflash(d.report); toast(fillReport(F,true));
 }
 
+/* ---------------- DOCUMENT NAMES + SPLITTING ----------------
+   Name order: Property - Tenant - Document (+ month), e.g.
+   "Annadale 815681 - Benson Okeke - Payslip Oct 2026.pdf"
+   so a deal's files sort together, then by tenant, then by document.
+   Merged PDFs are cut into one entry per document by reading each page. */
+const isPdfFile=f=>!!f&&(/\.pdf$/i.test(f.name||'')||f.type==='application/pdf');
+const SHORTMON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const LONGDOC=['lease','mandate','application'];
+function segmentPages(texts){
+  const segs=[]; let cur=null;
+  texts.forEach((t,i)=>{
+    t=String(t||''); const full=classify(t,''), top=classify(t.slice(0,700),'');
+    const firstPage=/\bpage\s*1\s*(?:of|\/)\s*\d+/i.test(t);
+    let start=!cur;
+    if(cur&&full!=='other'){
+      if(cur.type==='other')cur.type=full;                       // unreadable lead-in pages join what follows
+      else if(full!==cur.type)start=!LONGDOC.includes(cur.type)||top===full;  // a lease page that mentions rates stays in the lease
+      else if(full==='payslip'||(firstPage&&i>cur.from))start=true; // each payslip, or a statement that restarts at page 1
+    }
+    if(start){cur={from:i,to:i,type:full};segs.push(cur)} else cur.to=i;
+  });
+  return segs;
+}
+function splitParts(d,segs){
+  if(!segs||segs.length<2)return[d];
+  const base=d.range?d.range[0]:0;
+  return segs.map(s=>{
+    const texts=d.texts.slice(s.from,s.to+1), text=texts.join('\n\n'), n=s.to-s.from+1;
+    const pg=n>1?'pages '+(s.from+1)+'–'+(s.to+1):'page '+(s.from+1);
+    return{name:d.orig+' ('+pg+')',orig:d.orig,part:pg,text:(text.match(/[A-Za-z]{2,}/g)||[]).length<5?'':text,texts,
+      note:n+' page'+(n>1?'s':'')+' • split from a '+(d.total||d.texts.length)+'-page file'+(d.ocr?' (text recognition)':''),
+      images:(d.images||[]).slice(s.from,s.to+1),img:null,type:s.type==='other'?classify(text,''):s.type,
+      ocr:d.ocr,ocrFailed:d.ocrFailed,file:d.file,range:[base+s.from,base+s.to],total:d.total};
+  });
+}
+function splitDocAt(i,spec){
+  const d=DOCS[i]; if(!d||!d.texts)return;
+  const n=d.texts.length, at=[...new Set(String(spec||'').split(/[^\d]+/).map(Number).filter(x=>x>1&&x<=n))].sort((a,b)=>a-b);
+  if(!at.length){toast('Type the page numbers where a new document starts, e.g. 3, 6');return}
+  const cuts=[1,...at,n+1], segs=[];
+  for(let k=0;k<cuts.length-1;k++){const from=cuts[k]-1,to=cuts[k+1]-2;segs.push({from,to,type:classify(d.texts.slice(from,to+1).join('\n'),'')})}
+  const src={...d,orig:d.orig||d.name,total:d.total||n}, parts=splitParts(src,segs);
+  if(d.part)parts.forEach(p=>{const a=p.range[0]+1,b=p.range[1]+1;p.part=a===b?'page '+a:'pages '+a+'–'+b;p.name=p.orig+' ('+p.part+')'});
+  try{const ev=getEvid().filter(x=>x.name!==d.name);EL('s_evid').value=JSON.stringify(ev);markDirty()}catch(e){}
+  DOCS.splice(i,1,...parts); SELDOC=i;
+  const F=extractDocs(parts,false); parts.forEach(p=>{p.report=fillReport(F)});
+  renderFiles(); STALE.upload=1; renderDoc('upload');
+  toast('Split into '+parts.length+': '+parts.map(p=>DOCTYPES[p.type].label).join(', '));
+}
+function docPeriod(d){
+  if(!['payslip','bank','municipal'].includes(d.type)||!d.text)return'';
+  const now=new Date(), hi=now.getFullYear()*12+now.getMonth()+1, lo=hi-24, keys=[];
+  const add=(y,m)=>{const k=y*12+m;if(m>=0&&m<12&&k>=lo&&k<=hi)keys.push(k)};
+  const t=d.text;let m;
+  const re1=/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?[\s,-]+(?:\d{1,2}(?:st|nd|rd|th)?,?\s+)?(20\d\d)\b/gi;
+  while((m=re1.exec(t)))add(+m[2],SHORTMON.findIndex(x=>x.toLowerCase()===m[1].slice(0,3).toLowerCase()));
+  const re2=/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](20\d\d)\b/g; while((m=re2.exec(t)))add(+m[3],+m[2]-1);
+  const re3=/\b(20\d\d)[\/.-](\d{1,2})[\/.-](\d{1,2})\b/g; while((m=re3.exec(t)))add(+m[1],+m[2]-1);
+  if(!keys.length)return'';
+  const f=k=>SHORTMON[k%12]+' '+Math.floor(k/12);
+  if(d.type==='bank'){const mx=Math.max(...keys), mn=Math.min(...keys.filter(k=>k>=mx-5));
+    return mn===mx?f(mx):(Math.floor(mn/12)===Math.floor(mx/12)?SHORTMON[mn%12]+'-'+f(mx):f(mn)+'-'+f(mx))}
+  const c={};keys.forEach(k=>c[k]=(c[k]||0)+1);
+  return f(+Object.keys(c).sort((a,b)=>c[b]-c[a]||b-a)[0]);
+}
+function propShort(){
+  const r=V('ref'); if(!r)return'';
+  const m=r.match(/^(?:[^,]*,)?\s*(.*?)\s*#\s*(\d+)/); return m?(m[1]?m[1]+' ':'')+m[2]:r;
+}
+function partyOf(d){
+  if(d.type==='mandate')return V('m_owner');
+  const n=(V('a_first')+' '+V('a_last')).trim()||V('l_tenant');
+  return n?titleCase(n):'';
+}
+const cleanFile=s=>String(s||'').replace(/[#&'’"<>:\/\\|?*,;%]+/g,' ').replace(/\s+/g,' ').replace(/\s+-\s+-\s+/g,' - ').trim();
+function docBaseName(d){
+  if(d.custom)return cleanFile(d.custom.replace(/\.[a-z0-9]{2,4}$/i,''));
+  const lab=(DOCTYPES[d.type]||DOCTYPES.other).label, per=docPeriod(d);
+  const docPart=d.type==='other'&&!d.part?cleanFile(String(d.orig||d.name).replace(/\.[a-z0-9]{2,4}$/i,'')).slice(0,40)||lab:lab+(per?' '+per:'');
+  return cleanFile([propShort(),partyOf(d),docPart].filter(Boolean).join(' - ')).slice(0,120);
+}
+const docExt=d=>(isPdfFile(d.file)||d.img)?'.pdf':((String(d.orig||d.name).match(/\.[a-z0-9]{2,4}$/i)||['.pdf'])[0]);
+function docFileName(d){
+  const i=DOCS.indexOf(d), b=docBaseName(d);
+  let k=0; for(let j=0;j<(i<0?DOCS.length:i);j++)if(docBaseName(DOCS[j])===b)k++;
+  return b+(k?' '+(k+1):'')+docExt(d);
+}
+function renameDoc(i,v){const d=DOCS[i];if(!d)return;v=String(v||'').trim();d.custom=v&&v!==docFileName({...d,custom:''})?v:'';renderFiles();STALE.upload=1;renderDoc('upload')}
+async function addDocPages(pdf,L,d){
+  if(d.img&&!isPdfFile(d.file)){await imageInto(pdf,d.img.dataURL);return true}
+  if(!isPdfFile(d.file))return false;
+  const bytes=new Uint8Array(await d.file.arrayBuffer());
+  try{const src=await L.PDFDocument.load(bytes), all=src.getPageIndices();
+    const idx=d.range?all.slice(d.range[0],d.range[1]+1):all;
+    (await pdf.copyPages(src,idx)).forEach(p=>pdf.addPage(p))}
+  catch(e){await rasterInto(pdf,bytes.slice(),docFileName(d),d.range)}
+  return true;
+}
+async function docBlob(d){
+  const whole=!d.range||(d.range[0]===0&&(!d.total||d.range[1]===d.total-1));
+  if(isPdfFile(d.file)&&whole)return d.file;                     // untouched original: keeps signatures intact
+  if(!isPdfFile(d.file)&&!d.img)return d.file||new Blob([d.text||''],{type:'text/plain'});
+  if(d.img&&!isPdfFile(d.file))return imagesToPdfBlob([d.img]);
+  const L=await loadPdfLib(), pdf=await L.PDFDocument.create();
+  pdf.setTitle(docBaseName(d)); pdf.setAuthor('Emmunah Real Estate');
+  await addDocPages(pdf,L,d);
+  return new Blob([await pdf.save()],{type:'application/pdf'});
+}
+async function downloadDoc(i){
+  const d=DOCS[i]; if(!d)return;
+  try{const nm=docFileName(d);downloadBlob(await docBlob(d),nm);toast('Saved “'+nm+'”')}
+  catch(e){console.error(e);toast('Could not make that PDF (it needs internet the first time).')}
+}
+async function downloadAllDocs(){
+  if(!DOCS.length){upflash('Upload some documents first.');return}
+  let ok=0;
+  for(let i=0;i<DOCS.length;i++){
+    upflash('Saving '+(i+1)+' of '+DOCS.length+': '+docFileName(DOCS[i])+'…');
+    try{downloadBlob(await docBlob(DOCS[i]),docFileName(DOCS[i]));ok++}catch(e){console.error(e)}
+    await new Promise(r=>setTimeout(r,450));
+  }
+  upflash('Saved '+ok+' of '+DOCS.length+' files to Downloads, each named Property - Tenant - Document.');
+}
+
 /* ---------------- DOCUMENT UPLOAD ---------------- */
 let DOCS=[];                       // {name, text, note, images, img, type, ocr}
 const upflash=m=>{const e=EL('upflash');if(e)e.textContent=m};
@@ -3714,12 +3846,13 @@ function renderFiles(){
     DOCS.map((d,i)=>{
       const ty=DOCTYPES[d.type]||DOCTYPES.other;
       return '<tr style="border-top:1px solid #eee"><td style="padding:6px 0;cursor:pointer" onclick="openDoc('+i+')">'+
-      '<span style="color:#1f7a44;font-weight:500">'+esc(d.name)+'</span>'+
+      '<span style="color:#1f7a44;font-weight:500">'+esc(docFileName(d))+'</span>'+
       '<div style="font-size:11px;margin-top:1px"><span style="color:'+ty.tint+';font-weight:600">'+ty.label+'</span>'+
-      '<span style="color:#8a8a84"> · '+esc(d.note)+'</span></div></td>'+
-      '<td style="text-align:right;vertical-align:top"><button class="del" onclick="event.stopPropagation();dropDoc('+i+')">x</button></td></tr>';
+      '<span style="color:#8a8a84"> · '+esc(d.note)+(d.orig&&d.orig!==docFileName(d)?' · was “'+esc(d.orig)+'”'+(d.part?' '+esc(d.part):''):'')+'</span></div></td>'+
+      '<td style="text-align:right;vertical-align:top;white-space:nowrap"><button class="del" title="Download with this name" onclick="event.stopPropagation();downloadDoc('+i+')">&darr;</button> '+
+      '<button class="del" onclick="event.stopPropagation();dropDoc('+i+')">x</button></td></tr>';
     }).join('')+
-    '</table><p class="hint">Click a file to open it in the viewer.</p>';
+    '</table><p class="hint">Click a file to open it in the viewer. Names follow <b>Property &ndash; Tenant &ndash; Document</b>; merged PDFs are split into one file per document.</p>';
 }
 function dropDoc(i){
   try{const ev=getEvid().filter(x=>x.name!==DOCS[i].name);EL('s_evid').value=JSON.stringify(ev);markDirty()}catch(e){}
@@ -3841,7 +3974,7 @@ async function pdfRead(file,label){
       if(i<maxImg)images.push(cv.toDataURL('image/jpeg',0.72));
     }catch(e){}
   }
-  return{text:texts.join('\n\n'),images,pages:pdf.numPages,ocred,ocrFailed};
+  return{text:texts.join('\n\n'),texts,images,pages:pdf.numPages,ocred,ocrFailed};
 }
 
 async function addFiles(files){
@@ -3852,7 +3985,7 @@ async function addFiles(files){
     const f=list[n], label=f.name+' ('+(n+1)+' of '+list.length+')';
     upflash('Reading '+label+'…');
     try{
-      let text='', note='', images=[], img=null, ocrd=false, ocrFailed=false;
+      let text='', note='', images=[], img=null, ocrd=false, ocrFailed=false, r=null;
       if(isImageFile(f)){
         img=await imgToJpeg(f);
         images=[img.dataURL];
@@ -3860,7 +3993,7 @@ async function addFiles(files){
         const words=(text.match(/[A-Za-z]{2,}/g)||[]).length;
         note='Photo • '+img.w+'×'+img.h+' • '+(ocrFailed?'text recognition unavailable':words<5?'no readable text':words+' words read');
       }else if(/\.pdf$/i.test(f.name)||f.type==='application/pdf'){
-        const r=await pdfRead(f,label);
+        r=await pdfRead(f,label);
         text=r.text; images=r.images; ocrd=r.ocred>0; ocrFailed=r.ocrFailed;
         const words=(text.match(/[A-Za-z]{2,}/g)||[]).length;
         note=r.pages+' page'+(r.pages>1?'s':'')+' • '+(words<12?(ocrFailed?'scan — text recognition unavailable':'no readable text'):
@@ -3870,8 +4003,11 @@ async function addFiles(files){
         note='Text • '+text.length+' characters read';
       }
       if((text.match(/[A-Za-z]{2,}/g)||[]).length<5)text='';
-      const d={name:f.name,text,note,images,img,type:classify(text,f.name),ocr:ocrd,ocrFailed,file:f};
-      DOCS.push(d); added.push(d);
+      const d={name:f.name,orig:f.name,text,note,images,img,type:classify(text,f.name),ocr:ocrd,ocrFailed,file:f};
+      if(r&&r.texts){d.texts=r.texts;d.range=[0,r.pages-1];d.total=r.pages}
+      const parts=r&&r.texts&&r.texts.length>1?splitParts(d,segmentPages(r.texts)):[d];
+      parts.forEach(x=>{DOCS.push(x);added.push(x)});
+      if(parts.length>1)upflash('“'+f.name+'” holds '+parts.length+' documents — split them: '+parts.map(x=>DOCTYPES[x.type].label).join(', ')+'.');
     }catch(err){
       const msg=err&&err.message||'';
       DOCS.push({name:f.name,text:'',images:[],img:null,type:'other',
