@@ -3038,7 +3038,7 @@ const BS_RULES={
 };
 const BS_CLASS={
   salary:'Salary',grant:'Grants, bursaries & allowances',regular:'Other regular income',other:'Other payments in',cash:'Cash deposits',
-  loan:'Loans received',gamble:'Betting & lotto winnings',reversal:'Refunds & reversals',returned:'Failed debits returned',own:'From own accounts',interest:'Interest'
+  loan:'Loans received',gamble:'Betting & lotto winnings',reversal:'Refunds & reversals',returned:'Failed debits returned',own:'From own / linked accounts',interest:'Interest'
 };
 const BS_OUT={
   debitorder:'Debit orders',loan:'Loan repayments',insure:'Insurance & funeral cover',vehicle:'Vehicle finance',rent:'Rent paid',
@@ -3110,6 +3110,10 @@ function analyseStatement(t,holder){
       x.payee=bsPayer(x.desc);
     }
   });
+  // money back from accounts she also pays into (own pockets, linked accounts) is her own money, not income
+  const ownTok=new Set(), linked={};
+  tx.filter(x=>x.k==='own').forEach(x=>String(x.payee||x.payer||'').split(' ').forEach(w=>{if(w.length>=3&&!/^(FROM|ACCOUNT|ACC|TRANSFER|RECEIVED|SAVINGS|LIVE|BETTER|ROUND|INTEREST|SWEEP|THE|AND|SAVE|MAIN|CHEQUE|CURRENT)$/.test(w))ownTok.add(w)}));
+  tx.forEach(x=>{if(x.dir>0&&(x.k==='other'||x.k==='cash')){const w=x.payer.split(' ').find(w=>ownTok.has(w));if(w){x.k='own';linked[w]=(linked[w]||0)+x.amt}}});
   // months covered: drop a stub first/last month (under 7 days of activity)
   let months=[...new Set(tx.map(x=>x.ym))].sort();
   const span=k=>{const ds=tx.filter(x=>x.ym===k).map(x=>x.d.getDate());return Math.max(...ds)-Math.min(...ds)};
@@ -3120,7 +3124,9 @@ function analyseStatement(t,holder){
   const byPayer={};
   tx.filter(x=>x.dir>0&&inM(x)&&(x.k==='other'||x.k==='cash')).forEach(x=>{const p=byPayer[x.payer]=byPayer[x.payer]||{m:{},n:0,tot:0};p.m[x.ym]=(p.m[x.ym]||0)+x.amt;p.n++;p.tot+=x.amt});
   const need=Math.max(2,Math.ceil(months.length*2/3));
-  const regular=Object.keys(byPayer).filter(p=>p!=='Unnamed'&&Object.keys(byPayer[p].m).length>=need&&Object.values(byPayer[p].m).every(v=>v>=300));
+  const salMo=tx.filter(x=>x.k==='salary'&&inM(x)).reduce((a,x)=>a+x.amt,0)/Math.max(1,months.length);
+  const regular=Object.keys(byPayer).filter(p=>{const v=Object.values(byPayer[p].m);
+    return p!=='Unnamed'&&p.length>=3&&v.length>=need&&Math.min(...v)>=300&&Math.max(...v)<=Math.min(...v)*2&&Math.max(...v)<=Math.max(salMo,5000)*1.5});
   tx.forEach(x=>{if(x.dir>0&&x.k==='other'&&regular.includes(x.payer))x.k='regular'});
   // monthly table
   const mon={}; months.forEach(k=>mon[k]={inn:{},out:{},tin:0,tout:0,low:null,end:null});
@@ -3146,6 +3152,8 @@ function analyseStatement(t,holder){
   const gIn=tx.filter(x=>x.k==='gamble'&&x.dir>0&&inM(x)).reduce((a,x)=>a+x.amt,0), gOut=tx.filter(x=>x.k==='gamble'&&x.dir<0&&inM(x)).reduce((a,x)=>a+x.amt,0);
   if(gOut>=300)flags.push('Betting / lotto spend R'+Math.round(gOut/months.length).toLocaleString('en-ZA')+' a month'+(gIn?' (winnings in R'+Math.round(gIn/months.length).toLocaleString('en-ZA')+' a month)':''));
   const lIn=tx.filter(x=>x.k==='loan'&&x.dir>0&&inM(x)).reduce((a,x)=>a+x.amt,0);
+  const lk=Object.keys(linked).filter(w=>linked[w]>=1000);
+  if(lk.length)flags.push('Money from '+lk.join(', ')+' (R'+Math.round(lk.reduce((a,w)=>a+linked[w],0)).toLocaleString('en-ZA')+') goes back and forth with her own transfers out — treated as her own money, not income. Ask what '+lk.join(' / ')+' is');
   if(lIn)flags.push('Loans paid in: R'+Math.round(lIn).toLocaleString('en-ZA')+' over the period');
   const lenders=[...new Set(tx.filter(x=>x.k==='loan'&&x.dir<0&&inM(x)).map(x=>x.payee))];
   if(lenders.length>=3)flags.push('Repaying '+lenders.length+' different lenders ('+lenders.slice(0,6).join(', ')+')');
