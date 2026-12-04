@@ -3000,10 +3000,183 @@ function bankSalaries(t){
   }
   return out;
 }
+/* ---- bank statement analysis: every transaction, sorted into income, commitments and warning signs ---- */
+const BS_MON={jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11};
+function bsDate(s,yr){
+  let m=s.match(/^\s*(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})\b/);
+  if(m){let y=+m[3];if(y<100)y+=2000;return new Date(y,+m[2]-1,+m[1])}
+  m=s.match(/^\s*(20\d\d)[\/.-](\d{1,2})[\/.-](\d{1,2})\b/); if(m)return new Date(+m[1],+m[2]-1,+m[3]);
+  m=s.match(/^\s*(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s+(20\d\d|\d\d)\b)?/i);
+  if(m){let y=m[3]?+m[3]:yr;if(y&&y<100)y+=2000;if(!y)return null;return new Date(y,BS_MON[m[2].slice(0,3).toLowerCase()],+m[1])}
+  return null;
+}
+function bsDateLen(s){const m=s.match(/^\s*(?:\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}|20\d\d[\/.-]\d{1,2}[\/.-]\d{1,2}|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s+(?:20\d\d|\d\d)\b)?)/i);return m?m[0].length:0}
+// money tokens with their sign markers: -1 234.56, R1 234.56, 1,234.56 Cr, 1234.56-, 12.00 Dr
+function bsNums(s){
+  const out=[], re=/(-\s?)?R?\s?(\d{1,3}(?:[ ,]\d{3})+|\d+)\.(\d{2})(?!\d)(\s?(?:Cr|Dr)\b|-(?!\d))?/gi; let m;
+  while((m=re.exec(s))){const v=parseFloat(m[2].replace(/[ ,]/g,'')+'.'+m[3]);
+    const suf=(m[4]||'').trim().toLowerCase();
+    out.push({v,neg:!!m[1]||suf==='dr'||suf==='-',cr:suf==='cr',at:m.index})}
+  return out;
+}
+const BS_RULES={
+  own:/LIVE ?BETTER|SAVINGS|\bSAVE\b|SWEEP|ROUND-?UP|OWN ACC|INTER-?ACC|INTERNAL TRANSFER|TRANSFER (?:FROM|TO) (?:SAV|MY|OWN)|POCKET|FIXED DEPOSIT|NOTICE ACC/i,
+  reversal:/REVERS|REFUND|CHARGE ?BACK|\bRETURNED\b(?!.*DEBIT)|CASHBACK/i,
+  salary:/\b(SALARY|SALARIS|SAL\s+PAY|PAYROLL|WAGES?|NETT?\s+PAY|REMUNERATION|STIPEND)\b/i,
+  grant:/SASSA|NSFAS|\bGRANT\b|BURSARY|ALLOWANCE|\bUIF\b|PENSION|ANNUITY|MAINTENANCE/i,
+  loan:/LOAN|CREDIWISE|CREDIFLOW|CREDIBAR|\bMINC|NCMINC|UNIFI|WONGA|CLI?C?KCRED|ECONLINE|LENDPLUS|SPOT ?MONEY|\bNANO\b|CASH ?CONVERTERS|CREDIT ADVANCE|LENDING|FINCHOICE|WONGA|LIME ?24|MOBICRED|PAYFLEX|BAYPORT|AFRICAN BANK|DIRECTAXIS|FUNDS? ADVANCE|CASH ?ADVANCE|MPOWA|FASTA|RCS\b/i,
+  gamble:/BETWAY|HOLLYWOODBETS|HOLLYWOOD BETS|SUPABETS|SUNBET|PLAYABETS|WORLD SPORTS ?BETTING|\bWSB\b|GBETS|YESPLAY|SPORTINGBET|ITHUBA|LOTTO|LOTTERY|EASYBET|10BET|PLAYBET|BETXCHANGE|TOPBET|\bBETS?\b|CASINO|SUNBET|SPINA ?ZONKE|JACKPOT/i,
+  cash:/CASH DEP|ATM DEP|DEPOSIT.*CASH|CASH.*DEPOSIT|CASH SEND IN|BRANCH DEP/i,
+  interest:/\bINTEREST\b/i,
+  unpaid:/UNPAID|RETURNED DEBIT|INSUFFICIENT|DISHONOU?RED|\bR\/D\b|REJECTED DEBIT|NOT PAID|DEBIT RETURNED/i,
+  debitorder:/DEBIT ORDER|DEBICHECK|DEBI ?CHECK|\bNAEDO\b|DEBIT ORD|\bD\/O\b|EXTERNAL DEBIT|AUTHENTICATED COLLECTION/i,
+  rent:/\bRENT(?:AL)?\b|LANDLORD|LEVIES|BODY CORP/i,
+  cashout:/CASH WITHDRAW|ATM WITHDRAW|\bATM\b|CASH ?OUT|WITHDRAWAL/i,
+  fee:/\bFEES?\b|CHARGE|COMMISSION/i,
+  insure:/INSURANCE|ASSURANCE|\bLIFE\b|FUNERAL|AVBOB|OLD MUTUAL|SANLAM|HOLLARD|CLIENTELE|ASSUPOL|DISCOVERY|MOMENTUM|LIBERTY|1LIFE|BUDGET INS|KING PRICE|OUTSURANCE|MIWAY|DOTSURE|METROPOLITAN|DOCTORS? NOTE/i,
+  vehicle:/VEHICLE FIN|WESBANK|MFC\b|VAF|AUTO FIN|CAR FIN|STANDARD BANK VAF|ABSA VEH/i
+};
+const BS_CLASS={
+  salary:'Salary',grant:'Grants, bursaries & allowances',regular:'Other regular income',other:'Other payments in',cash:'Cash deposits',
+  loan:'Loans received',gamble:'Betting & lotto winnings',reversal:'Refunds & reversals',returned:'Failed debits returned',own:'From own accounts',interest:'Interest'
+};
+const BS_OUT={
+  debitorder:'Debit orders',loan:'Loan repayments',insure:'Insurance & funeral cover',vehicle:'Vehicle finance',rent:'Rent paid',
+  gamble:'Betting & lotto',cashout:'Cash withdrawals',own:'To own accounts',fee:'Bank fees',unpaid:'Returned / unpaid items',spend:'Other spending & payments'
+};
+function bsPayer(desc){
+  return String(desc).toUpperCase()
+    .replace(/^(?:BANKING APP|APP|ONLINE|INTERNET|IMMEDIATE|INSTANT|RTC|EFT|IB|ACB|MAGTAPE|FNB APP|ELECTRONIC)\s+/g,'')
+    .replace(/\([^)]*\)/g,' ').replace(/(?:RECURRING CARD PURCHASE|CARD PURCHASE|POS PURCHASE|DEBICHECK|DEBI CHECK|EXTERNAL DEBIT ORDER|DEBIT ORDER|NAEDO|PREPAID|SCHEDULED PAYMENT|IMMEDIATE PAYMENT|EXTERNAL PAYMENT|PAYSHAP PAYMENT RECEIVED|PAYSHAP)\s*:?\s*/g,' ').replace(/^\s+/,'')
+    .replace(/^(?:PAYMENT RECEIVED|PAYMENT FROM|RECEIVED FROM|CREDIT TRANSFER|TRANSFER FROM|DEPOSIT|INWARD|IMMEDIATE PAYMENT|EXTERNAL PAYMENT|PAYMENT|CREDIT|ACB CREDIT|INTERBANK CREDIT|IB TRANSFER FROM)\s*:?\s*/g,'')
+    .replace(/\(CARD \d+\)/g,'').replace(/\b\d{4,}\b/g,'').replace(/[^A-Z&' ]+/g,' ').replace(/\s+/g,' ').trim()
+    .split(' ').filter(w=>!/^(SEPT?|OCT|NOV|DEC|JAN|FEB|MAR|APR|MAY|JUNE?|JULY?|AUG|TRANSFER|TRA|TRANS|REF|PAYMENT|SALARY|SALARIS)$/.test(w)).slice(0,3).join(' ')||'Unnamed';
+}
+function bsParse(t){
+  const yr=+((t.match(/\b(20\d\d)\b/)||[])[1])||new Date().getFullYear();
+  let ls=t.split('\n'); const rows=[];
+  // start at the transaction table: skips scheduled-payment lists and summaries printed above it
+  const h=ls.findIndex(l=>/\bDate\b.*\b(Description|Details|Transaction|Narrative)\b.*\bBalance\b/i.test(l)); if(h>=0)ls=ls.slice(h+1);
+  let pend=null;
+  for(let i=0;i<ls.length;i++){
+    let l=ls[i].replace(/\t/g,'   ');
+    const dl=bsDateLen(l);
+    if(!dl){ // a wrapped description: glue it to a dated line that has no amounts yet
+      if(pend&&!pend.nums.length){const n=bsNums(l);pend.raw+=' '+l.trim();if(n.length){pend.nums=n;pend.body+=' '+l.replace(/(-\s?)?R?\s?(\d{1,3}(?:[ ,]\d{3})+|\d+)\.\d{2}.*$/,'').trim()}}
+      continue;
+    }
+    const d=bsDate(l,yr); if(!d)continue;
+    const rest=l.slice(dl), nums=bsNums(rest);
+    const body=nums.length?rest.slice(0,nums[0].at):rest;
+    pend={d,raw:l.trim(),body:body.trim(),nums}; rows.push(pend);
+  }
+  return rows.filter(r=>r.nums.length);
+}
+function analyseStatement(t,holder){
+  const rows=bsParse(t);
+  if(rows.length<5)return null;
+  const signed=rows.some(r=>r.nums.slice(0,-1).some(n=>n.neg)), crStyle=rows.some(r=>r.nums.some(n=>n.cr));
+  const surname=String(holder||'').toUpperCase().split(/\s+/).filter(w=>w.length>2&&!/^(MR|MRS|MS|MISS|DR)$/.test(w));
+  let prev=null; const tx=[];
+  rows.forEach(r=>{
+    const n=r.nums, balTok=n.length>1?n[n.length-1]:null;
+    const bal=balTok?(balTok.neg?-balTok.v:balTok.v):null;
+    const amtTok=n[0]; let amt=amtTok.v, dir=0;
+    const fee=n.length>2?n.slice(1,-1).reduce((a,x)=>a+x.v,0):0;
+    if(prev!=null&&bal!=null){const dl=+(bal-prev).toFixed(2);
+      if(Math.abs(dl-amt)<0.015)dir=1; else if(Math.abs(dl+amt+fee)<0.015||Math.abs(dl+amt)<0.015)dir=-1}
+    if(!dir){ if(amtTok.cr)dir=1; else if(amtTok.neg)dir=-1; else if(signed)dir=1; else if(crStyle)dir=-1;
+      else if(prev!=null&&bal!=null)dir=bal>=prev?1:-1; else dir=-1 }
+    if(n.length===1&&prev!=null){ // only one number: treat it as the amount, balance unknown
+    }
+    if(bal!=null)prev=bal;
+    const parts=r.body.split(/\s{2,}/).filter(Boolean);
+    const desc=parts[0]||r.body, cat=parts.length>1?parts[parts.length-1]:'';
+    tx.push({d:r.d,ym:r.d.getFullYear()+'-'+String(r.d.getMonth()+1).padStart(2,'0'),desc,cat,amt,dir,fee,bal});
+  });
+  // classify
+  const mine=s=>surname.length>=2&&surname.filter(w=>s.toUpperCase().indexOf(w)>=0).length>=2;
+  tx.forEach(x=>{
+    const s=x.desc+' | '+x.cat, R=BS_RULES;
+    if(x.dir>0){
+      x.k=R.unpaid.test(s)?'returned':R.reversal.test(s)?'reversal':R.own.test(s)||/TRANSFER (?:RECEIVED )?FROM .*ACC|TRANSFER (?:RECEIVED )?FROM\b/i.test(x.desc)&&/^TRANSFER$/i.test(x.cat)||(/^TRANSFER$/i.test(x.cat)&&!/PAYMENT RECEIVED/i.test(x.desc))||mine(x.desc)?'own':
+        R.salary.test(s)||/^SALARY$/i.test(x.cat)?'salary':R.loan.test(s)?'loan':R.gamble.test(s)?'gamble':R.grant.test(s)?'grant':
+        R.cash.test(s)?'cash':R.interest.test(s)?'interest':'other';
+      x.payer=x.k==='salary'?bsPayer(x.desc)||'Employer':bsPayer(x.desc);
+    }else{
+      x.k=R.unpaid.test(s)?'unpaid':R.own.test(s)||mine(x.desc)||(/^TRANSFER$/i.test(x.cat)&&/TRANSFER TO\b/i.test(x.desc))?'own':R.gamble.test(s)?'gamble':R.loan.test(s)?'loan':R.vehicle.test(s)?'vehicle':
+        R.insure.test(s)&&!/CARD PURCHASE/i.test(s)?'insure':R.debitorder.test(s)||/DEBIT ORDER/i.test(x.cat)?'debitorder':R.rent.test(s)?'rent':
+        R.cashout.test(s)?'cashout':/^FEES?$/i.test(x.cat)||(R.fee.test(x.desc)&&x.amt<200)?'fee':'spend';
+      x.payee=bsPayer(x.desc);
+    }
+  });
+  // months covered: drop a stub first/last month (under 7 days of activity)
+  let months=[...new Set(tx.map(x=>x.ym))].sort();
+  const span=k=>{const ds=tx.filter(x=>x.ym===k).map(x=>x.d.getDate());return Math.max(...ds)-Math.min(...ds)};
+  if(months.length>1&&span(months[months.length-1])<7&&Math.max(...tx.filter(x=>x.ym===months[months.length-1]).map(x=>x.d.getDate()))<8)months.pop();
+  if(months.length>1&&span(months[0])<7&&Math.min(...tx.filter(x=>x.ym===months[0]).map(x=>x.d.getDate()))>24)months.shift();
+  const inM=x=>months.includes(x.ym);
+  // recurring payers: the same name paying in at least 2 months (and most months), R300+ a month
+  const byPayer={};
+  tx.filter(x=>x.dir>0&&inM(x)&&(x.k==='other'||x.k==='cash')).forEach(x=>{const p=byPayer[x.payer]=byPayer[x.payer]||{m:{},n:0,tot:0};p.m[x.ym]=(p.m[x.ym]||0)+x.amt;p.n++;p.tot+=x.amt});
+  const need=Math.max(2,Math.ceil(months.length*2/3));
+  const regular=Object.keys(byPayer).filter(p=>p!=='Unnamed'&&Object.keys(byPayer[p].m).length>=need&&Object.values(byPayer[p].m).every(v=>v>=300));
+  tx.forEach(x=>{if(x.dir>0&&x.k==='other'&&regular.includes(x.payer))x.k='regular'});
+  // monthly table
+  const mon={}; months.forEach(k=>mon[k]={inn:{},out:{},tin:0,tout:0,low:null,end:null});
+  tx.forEach(x=>{const M=mon[x.ym];
+    if(M){ if(x.dir>0){M.inn[x.k]=(M.inn[x.k]||0)+x.amt;M.tin+=x.amt}else{M.out[x.k]=(M.out[x.k]||0)+x.amt+x.fee;M.tout+=x.amt+x.fee}
+      if(x.bal!=null){M.end=x.bal;M.low=M.low==null?x.bal:Math.min(M.low,x.bal)}}});
+  const avg=f=>months.length?months.reduce((a,k)=>a+f(mon[k]),0)/months.length:0;
+  const incomeKeys=['salary','grant','regular'];
+  const proven=avg(M=>incomeKeys.reduce((a,k)=>a+(M.inn[k]||0),0));
+  const salaryAvg=avg(M=>M.inn.salary||0);
+  const realIn=avg(M=>M.tin-(M.inn.own||0)-(M.inn.reversal||0)-(M.inn.returned||0));
+  const commit=avg(M=>['debitorder','loan','insure','vehicle','rent'].reduce((a,k)=>a+(M.out[k]||0),0));
+  // sources and commitments lists
+  const grp=(arr,key,lab)=>{const g={};arr.forEach(x=>{const n=x[key];const o=g[n]=g[n]||{name:n,k:x.k,tot:0,n:0,m:{}};o.tot+=x.amt;o.n++;o.m[x.ym]=1});
+    return Object.values(g).sort((a,b)=>b.tot-a.tot).map(o=>({name:o.name,k:o.k,lab:lab[o.k]||o.k,tot:+o.tot.toFixed(2),n:o.n,months:Object.keys(o.m).length}))};
+  const sources=grp(tx.filter(x=>x.dir>0&&inM(x)&&!['own','interest','reversal','returned'].includes(x.k)),'payer',BS_CLASS).slice(0,14);
+  const commits=grp(tx.filter(x=>x.dir<0&&inM(x)&&['debitorder','loan','insure','vehicle','rent'].includes(x.k)),'payee',BS_OUT).slice(0,12);
+  // warning signs
+  const flags=[], good=[];
+  const unpaid=tx.filter(x=>(x.k==='unpaid'||x.k==='returned')&&inM(x));
+  if(unpaid.length)flags.push(unpaid.length+' failed debit order'+(unpaid.length>1?'s':'')+' / insufficient-funds charges'+(unpaid.length>1?'':'')+' — money ran short before debits went off');
+  else good.push('No returned debit orders or insufficient-funds charges');
+  const gIn=tx.filter(x=>x.k==='gamble'&&x.dir>0&&inM(x)).reduce((a,x)=>a+x.amt,0), gOut=tx.filter(x=>x.k==='gamble'&&x.dir<0&&inM(x)).reduce((a,x)=>a+x.amt,0);
+  if(gOut>=300)flags.push('Betting / lotto spend R'+Math.round(gOut/months.length).toLocaleString('en-ZA')+' a month'+(gIn?' (winnings in R'+Math.round(gIn/months.length).toLocaleString('en-ZA')+' a month)':''));
+  const lIn=tx.filter(x=>x.k==='loan'&&x.dir>0&&inM(x)).reduce((a,x)=>a+x.amt,0);
+  if(lIn)flags.push('Loans paid in: R'+Math.round(lIn).toLocaleString('en-ZA')+' over the period');
+  const lenders=[...new Set(tx.filter(x=>x.k==='loan'&&x.dir<0&&inM(x)).map(x=>x.payee))];
+  if(lenders.length>=3)flags.push('Repaying '+lenders.length+' different lenders ('+lenders.slice(0,6).join(', ')+')');
+  const lows=months.map(k=>mon[k].low).filter(v=>v!=null), minBal=lows.length?Math.min(...lows):null;
+  if(minBal!=null&&minBal<0)flags.push('Account went into overdraft (lowest balance R'+minBal.toFixed(2)+')');
+  if(salaryAvg&&realIn>salaryAvg*2.5&&realIn>15000)flags.push('Much more money moves through the account than the salary: R'+Math.round(realIn).toLocaleString('en-ZA')+' a month in (excl. own transfers) vs salary R'+Math.round(salaryAvg).toLocaleString('en-ZA')+' — ask where it comes from');
+  const salMonths=months.filter(k=>mon[k].inn.salary).length;
+  if(months.length&&salMonths<months.length)flags.push('Salary found in '+salMonths+' of '+months.length+' months');
+  else if(salMonths)good.push('Salary paid in every month ('+salMonths+')');
+  if(months.length<3)flags.push('Statement covers '+months.length+' full month'+(months.length===1?'':'s')+' (3 needed)');
+  const big=tx.filter(x=>x.dir>0&&inM(x)&&['other','cash','gamble','loan'].includes(x.k)&&x.amt>=Math.max(2000,salaryAvg*0.4)).sort((a,b)=>b.amt-a.amt).slice(0,5)
+    .map(x=>({date:x.d.getDate()+' '+SHORTMON[x.d.getMonth()],desc:x.desc.slice(0,48),amt:x.amt,lab:BS_CLASS[x.k]}));
+  // the bank's own summary total for salary, when it prints one (Capitec does)
+  const sm=t.match(/\bSalary\s+R\s?(\d{1,3}(?:[ ,]\d{3})*\.\d{2})/i);
+  const bankSal=sm?parseFloat(sm[1].replace(/[ ,]/g,'')):0, ourSal=tx.filter(x=>x.k==='salary').reduce((a,x)=>a+x.amt,0);
+  if(bankSal&&Math.abs(bankSal-ourSal)>1)flags.push('Bank’s own summary shows salary R'+bankSal.toFixed(2)+'; transactions found add up to R'+ourSal.toFixed(2)+' — check by eye');
+  const r2=v=>+v.toFixed(2);
+  return{n:tx.length,months,
+    mon:months.map(k=>{const M=mon[k];return{k,salary:r2(M.inn.salary||0),grant:r2(M.inn.grant||0),regular:r2(M.inn.regular||0),
+      once:r2((M.inn.other||0)+(M.inn.cash||0)),loan:r2(M.inn.loan||0),gamble:r2(M.inn.gamble||0),own:r2((M.inn.own||0)+(M.inn.reversal||0)+(M.inn.returned||0)),
+      tin:r2(M.tin),commit:r2(['debitorder','loan','insure','vehicle','rent'].reduce((a,x)=>a+(M.out[x]||0),0)),tout:r2(M.tout),low:M.low,end:M.end}}),
+    proven:r2(proven),salaryAvg:r2(salaryAvg),realIn:r2(realIn),commit:r2(commit),minBal,
+    sal:tx.filter(x=>x.k==='salary').map(x=>({date:x.d.getDate()+' '+MONTHN[x.d.getMonth()]+' '+x.d.getFullYear(),ym:x.ym,amt:x.amt,desc:x.desc.slice(0,48)})),
+    sources,commits,big,regular,flags,good};
+}
+
 function exBank(t,d){
   if(!d)return;
   d.sal=bankSalaries(t);
   d.holder=grab(t,'Account\\s*holder(?:\\s*name)?|Account\\s*name')||'';
+  try{d.an=analyseStatement(t,d.holder||(V('a_first')+' '+V('a_last')));if(d.an&&d.an.sal.length)d.sal=d.an.sal}catch(e){console.error('statement analysis',e);d.an=null}
   const fr=t.match(/\bFrom\s*:?\s*([^\n]{6,20}?)(?:\s{2,}|\n)/i), to=t.match(/\bTo\s*:?\s*(\d[^\n]{5,18}?)(?:\s{2,}|\n)/i);
   const per=t.match(/(?:Statement\s*period|Period)\s*:?\s*([^\n]{8,40})/i);
   d.period=fr&&to?(normDate(fr[1])||fr[1].trim())+' to '+(normDate(to[1])||to[1].trim()):per?cleanVal(per[1]):'';
@@ -3295,7 +3468,7 @@ function saveEvidence(list){
     if(d.type!=='payslip'&&d.type!=='bank')return;
     const o={name:d.name,type:d.type};
     if(d.type==='payslip'){o.gross=+d.gross||0;o.net=+d.net||0}
-    else{o.sal=(d.sal||[]).slice(0,24);o.holder=d.holder||'';o.period=d.period||'';o.bank=d.bankname||''}
+    else{o.sal=(d.sal||[]).slice(0,24);o.holder=d.holder||'';o.period=d.period||'';o.bank=d.bankname||'';if(d.an)o.an=d.an}
     const i=ev.findIndex(x=>x.name===d.name); if(i>=0)ev[i]=o; else ev.push(o);
   });
   EL('s_evid').value=JSON.stringify(ev.slice(-20));
@@ -3303,6 +3476,9 @@ function saveEvidence(list){
 function screening(){
   const ev=getEvid(), rent=N('rent');
   const pays=ev.filter(x=>x.type==='payslip'), banks=ev.filter(x=>x.type==='bank');
+  banks.forEach(b=>{if(b.an===undefined){const d=(typeof DOCS!=='undefined'?DOCS:[]).find(x=>x.name===b.name&&x.text);
+    if(d){try{b.an=analyseStatement(d.text,b.holder||(V('a_first')+' '+V('a_last')));if(b.an&&b.an.sal.length)b.sal=b.an.sal}catch(e){b.an=null}}}});
+  const an=banks.map(b=>b.an).filter(Boolean).sort((a,b)=>b.months.length-a.months.length)[0]||null;
   const byMon={}; banks.forEach(b=>(b.sal||[]).forEach(x=>{const k=x.ym||x.date;if(k)byMon[k]=(byMon[k]||0)+x.amt}));
   const months=Object.keys(byMon).sort().slice(-3);
   const bankAvg=months.length?months.reduce((a,k)=>a+byMon[k],0)/months.length:0;
@@ -3330,7 +3506,9 @@ function screening(){
     else if(m.state==='likely')flags.push('ID copy only partly readable ('+m.run+') \u2014 looks like the form\u2019s number; confirm by eye');
     else flags.push('ID copy ('+d.name+'): number could not be read \u2014 compare it with the form by eye')});
   cmp('Bank salary average',formNet,bankAvg); cmp('Payslip net',formNet,payNet); cmp('Payslip gross',formGross,payGross);
-  return{rent,net,netSrc,formNet,formGross,bankAvg,payNet,payGross,months,byMon,pays,banks,flags,good,name,
+  if(an){an.flags.forEach(f=>flags.push('Bank: '+f));an.good.forEach(f=>good.push('Bank: '+f));
+    if(rent&&an.commit)(an.commit+rent>an.proven*0.75?flags:good).push('Bank: existing debit orders & repayments '+money(an.commit)+' a month'+(an.proven?' ('+Math.round(an.commit/an.proven*100)+'% of proven income) before this rent':''))}
+  return{an,rent,net,netSrc,formNet,formGross,bankAvg,payNet,payGross,months,byMon,pays,banks,flags,good,name,
     cover:rent&&net?net/rent:0};
 }
 function setNetv(inp){EL('s_netv').value=inp.value.replace(/[^\d.]/g,'');EL('s_netv').dispatchEvent(new Event('input',{bubbles:true}));
@@ -3344,6 +3522,29 @@ function screenResult(sc){
     '<div style="font-size:12.5px;color:#444;margin-top:3px">Net '+money(sc.net)+' ('+sc.netSrc+') ÷ rent '+money(sc.rent)+'. '+
     (ok?'':'Highest rent at 3×: <b>'+money(Math.floor(sc.net/3/50)*50)+'</b>. Net needed for this unit: <b>'+money(sc.rent*3)+'</b>.')+'</div></div>';
 }
+function bankPanel(an){
+  if(!an)return'';
+  const ML=k=>{const m=String(k).match(/^(\d{4})-(\d{2})$/);return m?SHORTMON[+m[2]-1]+' '+m[1]:k};
+  const th='text-align:right;font-size:11px;color:#8a8a84;font-weight:500;padding:4px 6px;white-space:nowrap', tl=th.replace('right','left');
+  const td='padding:5px 6px;border-top:1px solid #eee;font-size:12px;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap';
+  const m0=v=>v?money(v):'—', neg=v=>v==null?'—':'<span style="color:'+(v<0?'#a33':'inherit')+'">'+money(v)+'</span>';
+  const cols=[['Salary','salary'],['Other regular','regular'],['Grants / allow.','grant'],['Once-off in','once'],['Loans in','loan'],['Real money in','real'],['Debits & repayments','commit'],['Total out','tout'],['Lowest','low'],['Month end','end']];
+  const rows=an.mon.map(M=>{M.real=M.tin-M.own;return'<tr><td style="'+td+';text-align:left">'+ML(M.k)+'</td>'+cols.map(([,c])=>'<td style="'+td+'">'+(c==='low'||c==='end'?neg(M[c]):m0(M[c]))+'</td>').join('')+'</tr>'}).join('');
+  const list=(arr,f)=>arr.length?arr.map(f).join(''):'<div style="color:#8a8a84">None found</div>';
+  const li='display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-top:1px solid #f0f0ec';
+  return '<details open style="margin-top:14px;border-top:1px solid #e0e0db;padding-top:12px"><summary style="cursor:pointer;font-weight:600;font-size:14px">Bank statement analysis <span style="font-weight:400;font-size:11.5px;color:#8a8a84">'+an.n+' transactions read · '+an.months.length+' full month'+(an.months.length===1?'':'s')+'</span></summary>'+
+    '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0">'+
+      [['Proven income a month',an.proven,'salary + grants + payers seen most months'],['Real money in a month',an.realIn,'everything in, less own transfers & refunds'],['Debits & repayments a month',an.commit,'debit orders, loans, insurance, rent']]
+      .map(([a,v,n])=>'<div style="background:#f6f6f3;border-radius:9px;padding:9px 11px"><div style="font-size:11px;color:#8a8a84">'+a+'</div><div style="font-size:16px;font-weight:600">'+money(v)+'</div><div style="font-size:10.5px;color:#8a8a84">'+n+'</div></div>').join('')+'</div>'+
+    (an.proven?'<button onclick="useProven('+an.proven+')" style="margin-bottom:10px">Judge affordability on proven income ('+money(an.proven)+')</button>':'')+
+    '<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse"><tr><th style="'+tl+'">Month</th>'+cols.map(([l])=>'<th style="'+th+'">'+l+'</th>').join('')+'</tr>'+rows+'</table></div>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin-top:12px;font-size:12px">'+
+      '<div><div style="font-weight:600;margin-bottom:4px">Where money comes from</div>'+list(an.sources,x=>'<div style="'+li+'"><span>'+esc(x.name)+'<br><span style="font-size:10.5px;color:#8a8a84">'+esc(x.lab)+' · '+x.n+'× in '+x.months+' mo</span></span><b style="white-space:nowrap">'+money(x.tot)+'</b></div>')+'</div>'+
+      '<div><div style="font-weight:600;margin-bottom:4px">Debit orders & repayments</div>'+list(an.commits,x=>'<div style="'+li+'"><span>'+esc(x.name)+'<br><span style="font-size:10.5px;color:#8a8a84">'+esc(x.lab)+' · '+x.n+'× in '+x.months+' mo</span></span><b style="white-space:nowrap">'+money(x.tot)+'</b></div>')+
+      (an.big.length?'<div style="font-weight:600;margin:10px 0 4px">Large once-off deposits — ask about these</div>'+an.big.map(x=>'<div style="'+li+'"><span>'+esc(x.date)+' · '+esc(x.desc)+'<br><span style="font-size:10.5px;color:#8a8a84">'+esc(x.lab)+'</span></span><b style="white-space:nowrap">'+money(x.amt)+'</b></div>').join(''):'')+'</div>'+
+    '</div><div style="font-size:10.5px;color:#8a8a84;margin-top:8px">Read automatically from the statement — a screening aid. Open the statement in the Viewer to confirm anything that decides the deal.</div></details>';
+}
+function useProven(v){const i={value:String(v)};setNetv(i);STALE.upload=1;renderDoc('upload')}
 function screenCard(){
   const sc=screening();
   if(!sc.name&&!sc.pays.length&&!sc.banks.length)return'';
@@ -3369,6 +3570,7 @@ function screenCard(){
       '<div><div style="color:#8a8a84;font-size:11px">Unit &middot; rent</div><b>'+esc(V('ref')||'—')+'</b> &middot; '+(sc.rent?money(sc.rent):'—')+'</div></div>'+
     '<table style="width:100%;border-collapse:collapse"><tr><th style="text-align:left;font-size:11px;color:#8a8a84;font-weight:500;padding:4px 8px">Source</th><th style="text-align:right;font-size:11px;color:#8a8a84;font-weight:500;padding:4px 8px">Gross</th><th style="text-align:right;font-size:11px;color:#8a8a84;font-weight:500;padding:4px 8px">Net</th></tr>'+rows+'</table>'+
     (bh.length?'<div style="font-size:11.5px;color:#8a8a84;margin-top:6px">Statement: '+bh.map(esc).join('; ')+'</div>':'')+
+    bankPanel(sc.an)+
     '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:14px;align-items:start;margin-top:14px">'+
       '<div class="f" style="margin:0"><label>Net income to use</label><input value="'+esc(V('s_netv'))+'" oninput="setNetv(this)" placeholder="'+(sc.formNet?'form: '+sc.formNet.toFixed(2):'e.g. 30206.62')+'">'+
         '<div style="font-size:11px;color:#8a8a84;margin-top:3px">Blank = the form’s net. Type the bank figure to judge on that.</div></div>'+
@@ -3397,6 +3599,9 @@ function screeningText(){
   const ML=k=>{const m=String(k).match(/^(\d{4})-(\d{2})$/);return m?MONTHN[+m[2]-1]+' '+m[1]:k};
   sc.months.forEach(k=>L.push('Bank salary '+ML(k)+': '+money(sc.byMon[k])));
   if(sc.bankAvg)L.push('Bank salary average: '+money(sc.bankAvg));
+  if(sc.an){L.push('Bank statement ('+sc.an.months.length+' months): proven income '+money(sc.an.proven)+' pm; real money in '+money(sc.an.realIn)+' pm; debit orders & repayments '+money(sc.an.commit)+' pm'+(sc.an.minBal!=null?'; lowest balance '+money(sc.an.minBal):''));
+    sc.an.sources.slice(0,6).forEach(x=>L.push('  In: '+x.name+' ('+x.lab+') '+money(x.tot)+' over '+x.months+' mo'));
+    sc.an.commits.slice(0,6).forEach(x=>L.push('  Out: '+x.name+' ('+x.lab+') '+money(x.tot)+' over '+x.months+' mo'))}
   L.push('');
   if(sc.rent&&sc.net)L.push('Affordability: net '+money(sc.net)+' ('+sc.netSrc+') ÷ rent '+money(sc.rent)+' = '+sc.cover.toFixed(2)+'× — '+(sc.cover>=3?'meets 3×':'BELOW 3×'));
   sc.flags.forEach(f=>L.push('Note: '+f));
@@ -3560,6 +3765,11 @@ async function summaryPage(pdf,L){
   const ML=k=>{const m=String(k).match(/^(\d{4})-(\d{2})$/);return m?MONTHN[+m[2]-1]+' '+m[1]:k};
   sc.months.forEach(k=>line('Bank salary '+ML(k)+':  '+money(sc.byMon[k])));
   if(sc.bankAvg)line('Bank salary average:  '+money(sc.bankAvg),{b:1});
+  if(sc.an){y-=8;line('Bank statement analysis ('+sc.an.months.length+' full months)',{b:1,sz:12,gap:2});
+    line('Proven income:  '+money(sc.an.proven)+' pm   |   Real money in:  '+money(sc.an.realIn)+' pm   |   Debit orders & repayments:  '+money(sc.an.commit)+' pm');
+    sc.an.mon.forEach(M=>line(ML(M.k)+':  salary '+money(M.salary)+',  other regular '+money(M.regular)+',  once-off '+money(M.once)+',  out '+money(M.tout)+',  lowest '+money(M.low||0)+',  month end '+money(M.end||0),{sz:9}));
+    sc.an.sources.slice(0,6).forEach(x=>line('In:  '+x.name+' ('+x.lab+')  '+money(x.tot)+' over '+x.months+' mo',{sz:9}));
+    sc.an.commits.slice(0,6).forEach(x=>line('Out:  '+x.name+' ('+x.lab+')  '+money(x.tot)+' over '+x.months+' mo',{sz:9}))}
   y-=8; line('Affordability (net income / rent, needs 3x)',{b:1,sz:12,gap:2});
   if(sc.rent&&sc.net)line(money(sc.net)+' ('+sc.netSrc+')  /  '+money(sc.rent)+'  =  '+sc.cover.toFixed(2)+'x  -  '+(ok?'MEETS 3x':'BELOW 3x'),{b:1,sz:11,c:ok?L.rgb(0.12,0.48,0.27):L.rgb(0.64,0.2,0.2)});
   else line('Rent or net income missing.');
