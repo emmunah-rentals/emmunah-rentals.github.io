@@ -95,6 +95,7 @@ const SLOTS=[
   {k:'por',nm:'Proof of residence',hint:'A utility bill, account statement or letter not older than 3 months.'}
 ];
 const FILES={};SLOTS.forEach(s=>FILES[s.k]=[]);
+const TYPEOF={signed:'application',pop:'pop',id:'id',pay:'payslip',bank:'bank',por:'proof'};
 const docCard=document.createElement('div');docCard.id='pkdocs';
 function isHand(){try{return MODE==='hand'}catch(e){return false}}
 function activeSlots(){return SLOTS.filter(s=>!s.handOnly||isHand())}
@@ -195,33 +196,36 @@ async function buildPack(){
   y-=10;line('Contents',bold,13);
   const contentsY=y;
   const label=(pg,t)=>{pg.drawRectangle({x:0,y:pg.getHeight()-22,width:pg.getWidth(),height:22,color:rgb(1,1,1),opacity:.85});pg.drawText(win(t),{x:14,y:pg.getHeight()-15,size:8.5,font:bold,color:rgb(.12,.48,.27)})};
+  /* hidden tag on every page so the agent suite can sort the pack: [[EMMPACK|type|fNofM|pNofM]] */
+  const tag=(pg,type,f,n,p,m)=>pg.drawText('[[EMMPACK|'+type+'|f'+f+'of'+n+'|p'+p+'of'+m+']]',{x:pg.getWidth()-170,y:pg.getHeight()-9,size:3,font,color:rgb(1,1,1)});
+  tag(cover,'cover',0,0,1,1);
   /* signed application first */
   let blob=null;try{blob=PDFBLOB}catch(e){}
   if(blob&&!isHand()){
-    try{const src=await PDFDocument.load(await blob.arrayBuffer());const pgs=await out.copyPages(src,src.getPageIndices());pgs.forEach(pg=>out.addPage(pg));contents.push(['Signed rental application',pgs.length+' page'+(pgs.length>1?'s':''),true])}
+    try{const src=await PDFDocument.load(await blob.arrayBuffer());const pgs=await out.copyPages(src,src.getPageIndices());pgs.forEach((pg,k)=>{out.addPage(pg);tag(pg,'application',1,1,k+1,pgs.length)});contents.push(['Signed rental application',pgs.length+' page'+(pgs.length>1?'s':''),true])}
     catch(e){contents.push(['Signed rental application','could not add',false])}
   }
   for(const s of activeSlots()){
-    const files=FILES[s.k], name=slotName(s);
+    const files=FILES[s.k], name=slotName(s), ty=TYPEOF[s.k];
     if(!files.length){contents.push([name,'MISSING',false]);continue}
     let pages=0;
     for(let i=0;i<files.length;i++){
-      const f=files[i], tag=name+(files.length>1?' ('+(i+1)+' of '+files.length+')':'');
+      const f=files[i], tg=name+(files.length>1?' ('+(i+1)+' of '+files.length+')':'');
       const isPdf=f.type==='application/pdf'||/\.pdf$/i.test(f.name);
       try{
         if(isPdf){
           const src=await PDFDocument.load(await f.arrayBuffer());
-          const pgs=await out.copyPages(src,src.getPageIndices());pgs.forEach(pg=>{out.addPage(pg);label(pg,tag)});pages+=pgs.length;
+          const pgs=await out.copyPages(src,src.getPageIndices());pgs.forEach((pg,k)=>{out.addPage(pg);label(pg,tg);tag(pg,ty,i+1,files.length,k+1,pgs.length)});pages+=pgs.length;
         } else {
           const j=await imageJpeg(f), im=await out.embedJpg(j.bytes), pg=out.addPage(A4);
           const m=36, top=30, sc=Math.min((A4[0]-2*m)/j.w,(A4[1]-2*m-top)/j.h);
-          pg.drawImage(im,{x:(A4[0]-j.w*sc)/2,y:(A4[1]-top-j.h*sc)/2,width:j.w*sc,height:j.h*sc});label(pg,tag);pages++;
+          pg.drawImage(im,{x:(A4[0]-j.w*sc)/2,y:(A4[1]-top-j.h*sc)/2,width:j.w*sc,height:j.h*sc});label(pg,tg);tag(pg,ty,i+1,files.length,1,1);pages++;
         }
       }catch(err){
         /* locked bank statements and odd formats go along as separate files */
         extras.push(f);
-        const pg=out.addPage(A4);label(pg,tag);
-        pg.drawText(win(tag),{x:50,y:760,size:13,font:bold});
+        const pg=out.addPage(A4);label(pg,tg);tag(pg,ty,i+1,files.length,1,1);
+        pg.drawText(win(tg),{x:50,y:760,size:13,font:bold});
         pg.drawText(win('"'+f.name+'" could not be joined into this pack'),{x:50,y:735,size:11,font});
         pg.drawText(win(/password|encrypt/i.test(String(err&&err.message))||isPdf?'(it is probably password-protected). It was sent as a separate file.':'It was sent as a separate file.'),{x:50,y:718,size:11,font});
         pages++;
