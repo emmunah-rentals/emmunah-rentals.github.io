@@ -500,6 +500,33 @@
   .dpc{position:absolute;right:9px;top:50%;transform:translateY(-50%);color:#8a8a84;cursor:pointer;display:flex}
   .dpc:hover{color:#1f7a44}
   .autofill{background:#fff7d1 !important;box-shadow:inset 0 0 0 1px #e3c25a !important}
+  /* side panel toggle */
+  .sidetog{margin-left:auto;align-self:center;font-size:12px;padding:5px 11px;white-space:nowrap}
+  @media screen{.app.noside{grid-template-columns:1fr!important}.app.noside>.noprint:first-child{display:none!important}}
+  .sideall,.vbar{display:flex;gap:6px;justify-content:flex-end;margin:0 0 10px}
+  .sideall button,.vbar button{font-size:11.5px;padding:4px 10px}
+  .vbar{max-width:780px}
+  /* collapsible viewer sections */
+  details.vsec>summary{list-style:none;cursor:pointer;display:flex;align-items:baseline;gap:10px;user-select:none}
+  details.vsec>summary::-webkit-details-marker{display:none}
+  details.vsec>summary::before{content:"";flex:0 0 auto;width:6px;height:6px;border-right:2px solid #a9a9a3;border-bottom:2px solid #a9a9a3;
+    transform:rotate(-45deg);transition:transform .15s;position:relative;top:-1px}
+  details.vsec[open]>summary::before{transform:rotate(45deg)}
+  details.vsec .vt{font-weight:600}
+  details.vsec .vsub{margin-left:auto;font-size:11.5px;color:#8a8a84;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60%}
+  details.vsec.card{background:#fff;border:1px solid #e0e0db;border-radius:12px;padding:14px 20px;margin-bottom:14px}
+  details.vsec.card>summary .vt{font-size:16px}
+  details.vsec.card[open]>.vin{margin-top:12px}
+  details.vsec.sub{border-top:1px solid #eee;margin-top:12px;padding-top:10px}
+  details.vsec.sub>summary .vt{font-size:13.5px}
+  details.vsec.sub[open]>.vin{margin-top:10px}
+  .vgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px}
+  details.vsec.fld{border:1px solid #ececE8;border-radius:8px;padding:7px 10px;background:#fafaf8}
+  details.vsec.fld>summary .vt{font-size:12px;font-weight:500;color:#555}
+  details.vsec.fld>summary .vsub{color:#1a1a1a;font-size:12px}
+  details.vsec.fld[open]>.vin{margin-top:6px}
+  details.vsec.fld .f{margin:0!important}
+  @media(max-width:700px){.vgrid{grid-template-columns:1fr}}
 </style>
 <script src="file:///Users/mmatsi54gmail.com/Projects/emmunah-sync/emmunah-listings.js"></script>
 <script>if(!window.EMMUNAH_LISTINGS)document.write('<script src="emmunah-listings.js"><\/script>');</script>
@@ -517,10 +544,12 @@
       <button id="t-lease" onclick="tab('lease')">Lease</button>
       <button id="t-upload" onclick="tab('upload')">Viewer</button>
     </div>
+    <button id="sidetog" class="sidetog" onclick="toggleSide()" title="Show or hide the side panel">Hide panel</button>
   </div>
 </div>
 <div class="app">
 <div class="noprint">
+  <div class="sideall"><button onclick="sideAll(true)">Expand all</button><button onclick="sideAll(false)">Collapse all</button></div>
   <h1>Emmunah document suite</h1>
   <p class="sub">One set of details. Four documents. Print any of them.</p>
 
@@ -2678,9 +2707,15 @@ const SOFTDEF={months:"1",mult:"1.5",vatrate:"15",terms:"Full amount due in adva
   l_canpct:"4",l_canmin:"1,500.00",l_contract:"1,725.00",l_key:"250.00",l_depadmin:"385.00",
   l_procure:"1,150.00",l_late:"575.00",l_occ:"06",l_sales:"7.5",
   l_excl:"Water & electricity (pre-paid)",l_pay:"EFT"};
+const TENANT_IDS=new Set(['a_first','a_last','a_id','a_cell','a_email','a_addr','a_gross','a_net','a_pets',
+  'a_co','a_coaddr','a_cocell','a_code','a_codir','a_coemail','a_coreg',
+  'l_tenant','l_tid','l_tcell','l_temail','l_phys','l_postal','l_t2','l_worktel','l_hometel','l_kinname','l_kinrel','l_kincontact']);
+/* tenant details come from the Emmunah rental application only */
+const isEmmApp=d=>!!d&&(/EMMUNAH\s+RENTAL\s+APPLICATION/i.test(d.text||'')||(d.type==='application'&&(/emmunah/i.test(d.text||'')||/emmunah/i.test(d.name||d.orig||''))));
 function put(id,val,label,opt){
   opt=opt||{};
-  if(val==null)return false; val=String(val).trim(); if(!val)return false;
+  if(val==null)return false;
+  if(FILL&&FILL.tenantLock&&TENANT_IDS.has(id)){FILL.skipped=(FILL.skipped||0)+1;return false} val=String(val).trim(); if(!val)return false;
   const e=EL(id); if(!e)return false;
   if(e.tagName==='SELECT'){
     const o=[...e.options].find(o=>o.value.toLowerCase()===val.toLowerCase()||o.text.toLowerCase()===val.toLowerCase());
@@ -3312,8 +3347,12 @@ function fillReport(F,short){
 function extractDocs(list,force){
   beginFill(force);
   const L=list.filter(d=>d&&d.text&&d.text.trim()).slice().sort((a,b)=>ORDER.indexOf(a.type)-ORDER.indexOf(b.type));
-  L.forEach(d=>{FILL.doc=d.name;try{if(exFormData(d.text)||exFormText(d.text)){d.done=1;return}(EXTRACTORS[d.type]||exGeneric)(d.text,d);d.done=1}catch(e){console.error('extract '+d.name,e)}});
-  FILL.doc='';
+  const skippedFrom=[];
+  L.forEach(d=>{FILL.doc=d.name;FILL.tenantLock=!isEmmApp(d);const before=FILL.skipped||0;
+    try{if(exFormData(d.text)||exFormText(d.text)){d.done=1}else{(EXTRACTORS[d.type]||exGeneric)(d.text,d);d.done=1}}catch(e){console.error('extract '+d.name,e)}
+    if((FILL.skipped||0)>before)skippedFrom.push(d.type==='application'?d.name+' (not an Emmunah form)':d.name)});
+  FILL.doc=''; FILL.tenantLock=false;
+  if(skippedFrom.length)FILL.notes.push('Tenant details are taken from the Emmunah rental application only — left alone what '+skippedFrom.slice(0,3).join(', ')+(skippedFrom.length>3?'…':'')+' said about the tenant.');
   try{crossFill()}catch(e){console.error('crossFill',e)}
   try{autoTickDocs()}catch(e){}
   try{saveEvidence(L)}catch(e){console.error('evidence',e)}
@@ -3332,8 +3371,14 @@ function harvest(t){
 
 /* ---- viewer ---- */
 let SELDOC=-1;
-function openDoc(i){ SELDOC=i; STALE.upload=1; tab('upload');
-  try{window.scrollTo({top:0,behavior:'smooth'})}catch(e){} }
+function openDoc(i){
+  const was=CUR==='upload'; SELDOC=i; STALE.upload=1; tab('upload');
+  // land on the document itself, not the top of the page
+  const go=()=>{const v=EL('vbody'); if(!v)return;
+    const bb=EL('brandbar'), off=(bb?bb.offsetHeight:0)+12, y=v.getBoundingClientRect().top+window.scrollY-off;
+    window.scrollTo({top:Math.max(0,y),behavior:'auto'})};
+  go(); requestAnimationFrame(go); if(!was)setTimeout(go,60);
+}
 function renderViewerList(){
   const b=EL('viewerlist'); if(!b)return;
   if(!DOCS.length){b.innerHTML='<p class="hint" style="margin:0">No files uploaded yet.</p>';return}
@@ -3432,6 +3477,7 @@ function bindIntake(inp){
   e.value=inp.value; e.classList.remove('autofill'); inp.classList.remove('autofill'); delete SRC[id];
   e.dispatchEvent(new Event('input',{bubbles:true}));
   const n=inp.parentNode.querySelector('.isrc'); if(n)n.innerHTML=intakeNote(id);
+  const dt=inp.closest('details.fld'), sv=dt&&dt.querySelector(':scope>summary .vsub'); if(sv)sv.textContent=inp.value||'—';
 }
 function intakeNote(id){
   const v=V(id); let h='';
@@ -3439,6 +3485,18 @@ function intakeNote(id){
   if(SRC[id])h+=(h?' &middot; ':'')+'from '+esc(SRC[id]);
   else if(v&&id!=='a_id')h+='typed';
   return h;
+}
+/* collapsible viewer sections (open/closed remembered per section) */
+function vOpen(k,def){let m={};try{m=UI.vshut||{}}catch(e){}return k in m?!m[k]:def!==false}
+function vTog(el){try{UI}catch(e){return}UI.vshut=UI.vshut||{};const k=el.dataset.k,v=el.open?0:1;if(UI.vshut[k]===v)return;UI.vshut[k]=v;try{saveUI()}catch(e){}}
+function vsec(k,title,sub,body,def,cls){
+  return '<details class="vsec'+(cls?' '+cls:'')+'" data-k="'+k+'"'+(vOpen(k,def)?' open':'')+' ontoggle="vTog(this)">'+
+    '<summary><span class="vt">'+title+'</span>'+(sub?'<span class="vsub">'+sub+'</span>':'')+'</summary><div class="vin">'+body+'</div></details>';
+}
+function vAll(open){
+  UI.vshut=UI.vshut||{};
+  document.querySelectorAll('#d-upload details.vsec').forEach(d=>{d.open=open;UI.vshut[d.dataset.k]=open?0:1});
+  try{saveUI()}catch(e){}
 }
 function intakeCard(){
   if(!DOCS.length&&!V('a_first')&&!V('a_last')&&!V('a_id'))return'';
@@ -3451,21 +3509,19 @@ function intakeCard(){
   const row=(k,label,note)=>'<label style="display:flex;gap:9px;align-items:center;font-size:12.5px;padding:4px 0;cursor:pointer">'+
     '<input type="checkbox" '+(CK(k)?'checked':'')+' onchange="setCK(\''+k+'\',this.checked);render()"> <span style="flex:1">'+label+'</span>'+
     '<span style="color:#8a8a84;font-size:11.5px">'+note+'</span></label>';
-  return '<div style="background:#fff;border:1px solid #e0e0db;border-radius:12px;padding:18px 20px;margin-bottom:14px">'+
-    '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap">'+
-      '<div style="font-size:16px;font-weight:600">Step 1 &middot; Tenant details</div>'+
-      '<div style="font-size:11.5px;color:#8a8a84">Filled from the uploads &mdash; check against the signed form and type over anything wrong.</div></div>'+
-    '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px;margin-top:14px">'+INTAKE.map(fld).join('')+'</div>'+
-    '<div style="border-top:1px solid #eee;margin-top:14px;padding-top:10px">'+
-      '<div style="font-size:12px;font-weight:600;margin-bottom:4px">Documents received</div>'+
-      row('chk_t_app','Signed rental application',cnt('application'))+
+  const fields=INTAKE.map(([id,lab])=>vsec('f_'+id,lab,esc(V(id)||'—'),fld([id,lab]).replace('<label>'+lab+'</label>',''),false,'fld')).join('');
+  const docs=row('chk_t_app','Signed rental application',cnt('application'))+
       row('chk_t_id','ID copy / company CIPC',idRowNote())+
       row('chk_t_pay','Latest 3 months payslips',cnt('payslip',3))+
       row('chk_t_bank','Latest 3 months bank statements',cnt('bank'))+
       row('chk_t_proof','Proof of residence',cnt('proof')+(c.municipal?' · municipal statement':''))+
       row('chk_t_fee','Credit check fee paid','')+
-      '<p class="hint" style="margin:6px 0 0">Ticks are set when the files arrive; untick anything that isn’t right. Wrong document type? Change it on the file below.</p>'+
-    '</div></div>';
+      '<p class="hint" style="margin:6px 0 0">Ticks are set when the files arrive; untick anything that isn’t right. Wrong document type? Change it on the file below.</p>';
+  const got=['chk_t_app','chk_t_id','chk_t_pay','chk_t_bank','chk_t_proof','chk_t_fee'].filter(k=>CK(k)).length;
+  return vsec('s1','Step 1 &middot; Tenant details',esc((V('a_first')+' '+V('a_last')).trim()||'From the Emmunah rental application only'),
+    '<div class="hint" style="margin:0 0 8px">Filled from the Emmunah rental application only &mdash; check against the signed form and type over anything wrong. Click a field to open it.</div>'+
+    '<div class="vgrid">'+fields+'</div>'+
+    vsec('s1docs','Documents received',got+' of 6 ticked',docs,false,'sub'),true,'card');
 }
 /* ---- step 2: screening for the TPN check ---- */
 const numv=v=>parseFloat(String(v||'').replace(/[^\d.]/g,''))||0;
@@ -3540,7 +3596,7 @@ function bankPanel(an){
   const rows=an.mon.map(M=>{M.real=M.tin-M.own;return'<tr><td style="'+td+';text-align:left">'+ML(M.k)+'</td>'+cols.map(([,c])=>'<td style="'+td+'">'+(c==='low'||c==='end'?neg(M[c]):m0(M[c]))+'</td>').join('')+'</tr>'}).join('');
   const list=(arr,f)=>arr.length?arr.map(f).join(''):'<div style="color:#8a8a84">None found</div>';
   const li='display:flex;justify-content:space-between;gap:8px;padding:3px 0;border-top:1px solid #f0f0ec';
-  return '<details open style="margin-top:14px;border-top:1px solid #e0e0db;padding-top:12px"><summary style="cursor:pointer;font-weight:600;font-size:14px">Bank statement analysis <span style="font-weight:400;font-size:11.5px;color:#8a8a84">'+an.n+' transactions read · '+an.months.length+' full month'+(an.months.length===1?'':'s')+'</span></summary>'+
+  return '<details class="vsec sub" data-k="s2bank"'+(vOpen('s2bank',false)?' open':'')+' ontoggle="vTog(this)"><summary><span class="vt">Bank statement analysis</span><span class="vsub">'+an.n+' transactions read · '+an.months.length+' full month'+(an.months.length===1?'':'s')+'</span></summary><div class="vin">'+
     '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0">'+
       [['Proven income a month',an.proven,'salary + grants + payers seen most months'],['Real money in a month',an.realIn,'everything in, less own transfers & refunds'],['Debits & repayments a month',an.commit,'debit orders, loans, insurance, rent']]
       .map(([a,v,n])=>'<div style="background:#f6f6f3;border-radius:9px;padding:9px 11px"><div style="font-size:11px;color:#8a8a84">'+a+'</div><div style="font-size:16px;font-weight:600">'+money(v)+'</div><div style="font-size:10.5px;color:#8a8a84">'+n+'</div></div>').join('')+'</div>'+
@@ -3550,7 +3606,7 @@ function bankPanel(an){
       '<div><div style="font-weight:600;margin-bottom:4px">Where money comes from</div>'+list(an.sources,x=>'<div style="'+li+'"><span>'+esc(x.name)+'<br><span style="font-size:10.5px;color:#8a8a84">'+esc(x.lab)+' · '+x.n+'× in '+x.months+' mo</span></span><b style="white-space:nowrap">'+money(x.tot)+'</b></div>')+'</div>'+
       '<div><div style="font-weight:600;margin-bottom:4px">Debit orders & repayments</div>'+list(an.commits,x=>'<div style="'+li+'"><span>'+esc(x.name)+'<br><span style="font-size:10.5px;color:#8a8a84">'+esc(x.lab)+' · '+x.n+'× in '+x.months+' mo</span></span><b style="white-space:nowrap">'+money(x.tot)+'</b></div>')+
       (an.big.length?'<div style="font-weight:600;margin:10px 0 4px">Large once-off deposits — ask about these</div>'+an.big.map(x=>'<div style="'+li+'"><span>'+esc(x.date)+' · '+esc(x.desc)+'<br><span style="font-size:10.5px;color:#8a8a84">'+esc(x.lab)+'</span></span><b style="white-space:nowrap">'+money(x.amt)+'</b></div>').join(''):'')+'</div>'+
-    '</div><div style="font-size:10.5px;color:#8a8a84;margin-top:8px">Read automatically from the statement — a screening aid. Open the statement in the Viewer to confirm anything that decides the deal.</div></details>';
+    '</div><div style="font-size:10.5px;color:#8a8a84;margin-top:8px">Read automatically from the statement — a screening aid. Open the statement in the Viewer to confirm anything that decides the deal.</div></div></details>';
 }
 function useProven(v){const i={value:String(v)};setNetv(i);STALE.upload=1;renderDoc('upload')}
 function screenCard(){
@@ -3568,24 +3624,23 @@ function screenCard(){
   });
   if(sc.bankAvg)rows+=row('<b>Bank salary average</b>',0,sc.bankAvg,sc.months.length+' month'+(sc.months.length>1?'s':''));
   const bh=sc.banks.map(b=>[b.bank,b.holder?'in the name of '+b.holder:'',b.period].filter(Boolean).join(' · ')).filter(Boolean);
-  return '<div style="background:#fff;border:1px solid #e0e0db;border-radius:12px;padding:18px 20px;margin-bottom:14px">'+
-    '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap">'+
-      '<div style="font-size:16px;font-weight:600">Step 2 &middot; Screening for TPN</div>'+
-      '<div style="font-size:11.5px;color:#8a8a84">For Zanele’s credit check. Affordability = net income ÷ rent, 3× or more.</div></div>'+
+  return vsec('s2','Step 2 &middot; Screening for TPN',sc.rent&&sc.net?sc.cover.toFixed(2)+'× rent':'For Zanele’s credit check',
+    '<div class="hint" style="margin:0">For Zanele’s credit check. Affordability = net income ÷ rent, 3× or more.</div>'+
     '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0;font-size:12.5px">'+
       '<div><div style="color:#8a8a84;font-size:11px">Applicant</div><b>'+esc(sc.name||'—')+'</b></div>'+
       '<div><div style="color:#8a8a84;font-size:11px">ID number</div><b>'+esc(V('a_id')||'—')+'</b>'+(V('a_id')?(saId(V('a_id'))?' <span style="color:#1f7a44">✓</span>':' <span style="color:#a33">check</span>'):'')+'</div>'+
       '<div><div style="color:#8a8a84;font-size:11px">Unit &middot; rent</div><b>'+esc(V('ref')||'—')+'</b> &middot; '+(sc.rent?money(sc.rent):'—')+'</div></div>'+
+    vsec('s2inc','Income by source','',
     '<table style="width:100%;border-collapse:collapse"><tr><th style="text-align:left;font-size:11px;color:#8a8a84;font-weight:500;padding:4px 8px">Source</th><th style="text-align:right;font-size:11px;color:#8a8a84;font-weight:500;padding:4px 8px">Gross</th><th style="text-align:right;font-size:11px;color:#8a8a84;font-weight:500;padding:4px 8px">Net</th></tr>'+rows+'</table>'+
-    (bh.length?'<div style="font-size:11.5px;color:#8a8a84;margin-top:6px">Statement: '+bh.map(esc).join('; ')+'</div>':'')+
+    (bh.length?'<div style="font-size:11.5px;color:#8a8a84;margin-top:6px">Statement: '+bh.map(esc).join('; ')+'</div>':''),true,'sub')+
     bankPanel(sc.an)+
     '<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:14px;align-items:start;margin-top:14px">'+
       '<div class="f" style="margin:0"><label>Net income to use</label><input value="'+esc(V('s_netv'))+'" oninput="setNetv(this)" placeholder="'+(sc.formNet?'form: '+sc.formNet.toFixed(2):'e.g. 30206.62')+'">'+
         '<div style="font-size:11px;color:#8a8a84;margin-top:3px">Blank = the form’s net. Type the bank figure to judge on that.</div></div>'+
       '<div id="scrres">'+screenResult(sc)+'</div></div>'+
-    (sc.flags.length||sc.good.length?'<div style="margin-top:12px;font-size:12.5px;line-height:1.7">'+
+    (sc.flags.length||sc.good.length?vsec('s2chk','Checks',sc.flags.length+' to look at · '+sc.good.length+' fine','<div style="font-size:12.5px;line-height:1.7">'+
       sc.flags.map(f=>'<div style="color:#8a5a08">⚠ '+esc(f)+'</div>').join('')+
-      sc.good.map(f=>'<div style="color:#1f7a44">✓ '+esc(f)+'</div>').join('')+'</div>':'')+
+      sc.good.map(f=>'<div style="color:#1f7a44">✓ '+esc(f)+'</div>').join('')+'</div>',true,'sub'):'')+
     '<div class="f" style="margin:12px 0 0"><label>Note for Zanele</label><textarea data-bind="s_note" oninput="bindIntake(this)" style="min-height:44px" placeholder="Anything she should know — e.g. second income, explains a gap">'+esc(V('s_note'))+'</textarea></div>'+
     '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">'+
       '<button class="primary" onclick="emailZanele()">Step 3 &middot; Email pack to Zanele</button>'+
@@ -3593,7 +3648,7 @@ function screenCard(){
       '<button onclick="downloadPack()">Download pack only</button>'+
       '<button onclick="copyScreening()">Copy summary</button>'+
       (STAGES.indexOf(V('d_stage'))<4?'<button onclick="setStage(4);STALE.upload=1;renderDoc(\'upload\')">Move deal to Screening</button>':'')+
-    '</div></div>';
+    '</div>',true,'card');
 }
 function screeningText(){
   const sc=screening(), L=[];
@@ -3863,7 +3918,7 @@ let VBKEY='';
 function renderUpload(){
   renderViewerList();
   const b=EL('d-upload'); if(!b)return;
-  if(!EL('intake')){b.innerHTML='<div style="max-width:780px" id="intake"></div><div id="vbody"></div>';VBKEY=''}
+  if(!EL('intake')){b.innerHTML='<div class="vbar"><button onclick="vAll(true)">Expand all</button><button onclick="vAll(false)">Collapse all</button></div><div style="max-width:780px" id="intake"></div><div id="vbody"></div>';VBKEY=''}
   const ib=EL('intake');
   if(!ib.contains(document.activeElement))ib.innerHTML=intakeCard()+screenCard();
   const d=DOCS[SELDOC], key=DOCS.length+'|'+SELDOC+'|'+(d?d.name+d.type+docFileName(d)+(d.report||''):'');
@@ -3882,7 +3937,9 @@ function renderViewerBody(b){
   const textBox='<div style="background:#fafaf8;border:1px solid #e0e0db;border-radius:8px;padding:14px;'+
     'font-size:11.5px;line-height:1.6;white-space:pre-wrap;max-height:520px;overflow:auto;font-family:ui-monospace,Menlo,monospace">'+
     (d.text?esc(d.text):'No readable text in this file.')+'</div>';
-  const preview=pages?(pages+(d.text?'<details style="margin-top:4px"><summary style="cursor:pointer;font-size:12px;color:#555">Text read from this file'+(d.ocr?' (text recognition — check spelling and numbers)':'')+'</summary>'+textBox+'</details>':'')):textBox;
+  const preview=pages?(vsec('dpages','Pages',(d.images||[]).length+' page'+((d.images||[]).length===1?'':'s'),pages,true,'sub')+
+      (d.text?vsec('dtext','Text read from this file',d.ocr?'text recognition — check spelling and numbers':'',textBox,false,'sub'):'')):
+      vsec('dtext','Text read from this file','',textBox,true,'sub');
   const others=DOCS.map((x,i)=>'<button onclick="openDoc('+i+')" style="padding:4px 9px;font-size:11px;'+
     (i===SELDOC?'background:#1f7a44;color:#fff;border-color:#1f7a44':'')+'">'+esc(x.name.slice(0,22))+'</button>').join(' ');
   const typeSel='<select onchange="setDocType('+SELDOC+',this.value)" title="Wrong type? Change it, then extract again" style="width:auto;font-size:11px;padding:3px 6px;color:'+ty.tint+';font-weight:600">'+
@@ -3890,7 +3947,7 @@ function renderViewerBody(b){
 
   b.innerHTML='<div style="max-width:780px">'+
     '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">'+others+'</div>'+
-    '<div style="background:#fff;border:1px solid #e0e0db;border-radius:10px;padding:16px 18px;margin-bottom:12px">'+
+    vsec('dcard','File details & actions',esc(ty.label),'<div>'+
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">'+
         '<div style="flex:1;min-width:240px"><input value="'+esc(docFileName(d))+'" onchange="renameDoc('+SELDOC+',this.value)" title="File name — edit to override; clear it to go back to the automatic name" style="font-size:15px;font-weight:600;width:100%">'+
         '<div style="font-size:11.5px;color:#8a8a84;margin-top:3px">'+esc(d.note)+(d.orig?' · from “'+esc(d.orig)+'”'+(d.part?' '+esc(d.part):''):'')+'</div></div>'+typeSel+
@@ -3910,7 +3967,7 @@ function renderViewerBody(b){
       '<p class="flash" id="viewflash" style="margin:8px 0 0">'+esc(d.report||'')+'</p>'+
       (!d.text?'<p class="editnote" style="margin-top:12px">'+(d.ocrFailed?'Text recognition could not run (it needs internet the first time). ':'No text could be read from this file. ')+
         'Check the page is sharp and fully in frame, or type the details in.</p>':'')+
-    '</div>'+
+    '</div>',true,'card')+
     (isApp?'<div class="editnote" style="margin:0 0 12px">This is the application form. Read it against what fills in &mdash; the form is what the tenant signed, so it is the version that counts.</div>':'')+
     preview+'</div>';
 }
@@ -4614,6 +4671,16 @@ function buildSideTop(){
   if(oldPanel)oldPanel.style.display='none';
 }
 function goBoard(){if(CUR!=='deals')tab('deals');DVIEW='props';renderDoc('deals');window.scrollTo({top:0})}
+
+/* ---- side panel on/off (remembered) ---- */
+function applySide(){const a=document.querySelector('.app'),b=EL('sidetog');if(!a)return;
+  a.classList.toggle('noside',!!UI.noSide); if(b){b.textContent=UI.noSide?'Show panel':'Hide panel';b.setAttribute('aria-pressed',UI.noSide?'true':'false')}}
+function toggleSide(){UI.noSide=!UI.noSide;saveUI();applySide()}
+document.addEventListener('DOMContentLoaded',()=>{try{applySide()}catch(e){}});
+setTimeout(()=>{try{applySide()}catch(e){}},0);
+/* expand / collapse every sidebar panel at once */
+function sideAll(open){UI.shut=UI.shut||{};document.querySelectorAll('.app > .noprint .panel[data-k]').forEach(p=>{p.classList.toggle('shut',!open);UI.shut[p.dataset.k]=open?0:1;
+  const h=p.querySelector(':scope > h2');if(h)h.setAttribute('aria-expanded',open?'true':'false')});saveUI()}
 
 /* ---- collapsible sidebar panels (state remembered) ---- */
 const slug=s=>String(s||'').toLowerCase().replace(/&/g,' ').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
