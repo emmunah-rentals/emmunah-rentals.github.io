@@ -2555,9 +2555,9 @@ const DOCTYPES={
   municipal:{label:"Municipal statement",tint:"#5f5e5a"},
   proof:{label:"Proof of residence",tint:"#5f5e5a"},
   bank:{label:"Bank statement",tint:"#5f5e5a"},
-  other:{label:"Other document",tint:"#8a8a84"}
+  pop:{label:"Proof of payment",tint:"#1f7a44"}, other:{label:"Other document",tint:"#8a8a84"}
 };
-function classify(text,name){
+function classify(text,name){{const _m=String(text||'').match(/\[\[EMMPACK\|(\w+)\|/);if(_m)return _m[1]==='cover'?'other':_m[1];}
   const t=(text||"").toUpperCase().replace(/\s+/g," "), f=(name||"").toUpperCase();
   const has=x=>t.indexOf(x)>=0, fn=x=>f.indexOf(x)>=0;
   if(has("RENTAL APPLICATION")||(has("APPLICATION")&&has("GROSS INCOME")))return"application";
@@ -3316,8 +3316,8 @@ function crossFill(){
 }
 
 const EXTRACTORS={application:exApplication,lease:exLease,mandate:exMandate,quote:exQuote,id:exId,
-  payslip:exPayslip,bankconf:exBankConf,municipal:exMunicipal,bank:exBank,other:exGeneric};
-const ORDER=["application","lease","mandate","quote","id","payslip","bankconf","municipal","proof","bank","other"];
+  payslip:exPayslip,bankconf:exBankConf,municipal:exMunicipal,bank:exBank,pop:exGeneric,other:exGeneric};
+const ORDER=["application","lease","mandate","quote","id","payslip","bankconf","municipal","proof","bank","pop","other"];
 
 /* ---- run extraction and report what happened ---- */
 const TABOF=id=>/^a_/.test(id)?'Application':/^m_(owner|ownerreg|cell|tel|email|paddr)$/.test(id)?'Owner':/^m_/.test(id)?'Mandate':
@@ -3466,7 +3466,7 @@ const INTAKE=[['a_first','Full names'],['a_last','Surname'],['a_id','ID number']
 function docCounts(){const c={};DOCS.forEach(d=>{c[d.type]=(c[d.type]||0)+1});return c}
 function autoTickDocs(){           // only ever ticks; you untick
   const c=docCounts(), tid=V('a_id').replace(/\D/g,'');
-  if(c.application)setCK('chk_t_app',true);
+  if(c.application)setCK('chk_t_app',true); if(c.pop)setCK('chk_t_fee',true);
   if(DOCS.some(d=>d.type==='id'&&idMatch(d).state==='match'))setCK('chk_t_id',true);
   if((c.payslip||0)>=3)setCK('chk_t_pay',true);
   if((c.bank||0)>=3)setCK('chk_t_bank',true);
@@ -3991,7 +3991,7 @@ const LONGDOC=['lease','mandate','application'];
 function segmentPages(texts){
   const segs=[]; let cur=null;
   texts.forEach((t,i)=>{
-    t=String(t||''); const full=classify(t,''), top=classify(t.slice(0,700),'');
+    t=String(t||''); const _tg=t.match(/\[\[EMMPACK\|(\w+)\|f(\d+)/); if(_tg){const ty=_tg[1]==='cover'?'other':_tg[1],key=_tg[1]+_tg[2]; if(!cur||cur.key!==key){cur={from:i,to:i,type:ty,key};segs.push(cur)}else cur.to=i; return} const full=classify(t,''), top=classify(t.slice(0,700),'');
     const firstPage=/\bpage\s*1\s*(?:of|\/)\s*\d+/i.test(t);
     let start=!cur;
     if(cur&&full!=='other'){
@@ -4234,7 +4234,7 @@ async function pdfRead(file,label){
   const scanned=!/EMMUNAH-FORM-DATA/.test(texts.join(''))&&texts.reduce((a,t)=>a+words(t),0)<max*25;     // little or no text layer: read the pages as pictures
   let ocred=0, ocrFailed=false;
   for(let i=0;i<pages.length;i++){
-    const needOcr=scanned&&words(texts[i])<12&&i<maxImg;
+    const needOcr=(scanned||/\[\[EMMPACK\|/.test(texts[i]))&&words(texts[i])<12&&i<maxImg;
     if(i>=maxImg&&!needOcr)continue;
     if(pages.length>8)upflash('Opening '+label+' — page '+(i+1)+' of '+pages.length+'…');
     try{
@@ -4244,7 +4244,7 @@ async function pdfRead(file,label){
       const cx=cv.getContext('2d'); cx.fillStyle='#fff'; cx.fillRect(0,0,cv.width,cv.height);
       await pages[i].render({canvasContext:cx,viewport:vp}).promise;
       if(needOcr&&!ocrFailed){
-        try{const o=await ocr(cv,'Reading scanned page '+(i+1)+' of '+label+'\u2026');if(words(o)>words(texts[i]))texts[i]=o;ocred++}catch(e){ocrFailed=true}
+        try{const o=await ocr(cv,'Reading scanned page '+(i+1)+' of '+label+'\u2026');if(words(o)>words(texts[i])){const _k=(texts[i].match(/\[\[EMMPACK\|[^\]]*\]\]/)||[''])[0];texts[i]=(_k?_k+'\n':'')+o}ocred++}catch(e){ocrFailed=true}
       }
       if(i<maxImg)images.push(cv.toDataURL('image/jpeg',0.72));
     }catch(e){}
