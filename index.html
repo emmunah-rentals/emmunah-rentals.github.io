@@ -266,7 +266,7 @@
 <script>
 /* ---- settings ---- */
 const AGENT={name:'Mashoto',wa:'27635199939',show:'063 519 9939'};
-const LISTINGS=[{"n":"117815681","t":"1 Bedroom Flat · Annadale","p":4500,"b":"1","ba":"1"},{"n":"117783978","t":"5 Bedroom House · Bendor","p":33500,"b":"5","ba":"6"},{"n":"116247397","t":"3 Bedroom Flat · Bendor","p":10500,"b":"3","ba":"2"},{"n":"116275049","t":"3 Bedroom House · Emdo Park","p":6950,"b":"3","ba":"2"},{"n":"117602757","t":"Bachelor Flat · Fauna Park","p":7200,"b":"","ba":"1"},{"n":"117725564","t":"3 Bedroom House · Ivydale","p":8363,"b":"3","ba":"2"},{"n":"115084120","t":"2 Bedroom Flat · Ivydale","p":7600,"b":"2","ba":""},{"n":"117527835","t":"3 Bedroom House · Lesedi Park","p":7000,"b":"3","ba":"2"},{"n":"113735812","t":"3 Bedroom Townhouse · North View Estate","p":15158,"b":"3","ba":"2"},{"n":"117765737","t":"2 Bedroom Flat · North View Estate","p":8950,"b":"2","ba":"1"},{"n":"117789954","t":"4 Bedroom Flat · Penina Park","p":11150,"b":"4","ba":"2"},{"n":"117500013","t":"2 Bedroom Flat · Penina Park Ext 1","p":7500,"b":"2","ba":"2"},{"n":"116833657","t":"2 Bedroom House · Polokwane Central","p":6500,"b":"2","ba":"1"},{"n":"116944367","t":"House · Polokwane Central","p":2700,"b":"","ba":"1"},{"n":"116883031","t":"2 Bedroom Flat · Polokwane Central","p":10950,"b":"2","ba":"1.5"},{"n":"117576443","t":"3 Bedroom Flat · Polokwane Central","p":8500,"b":"3","ba":"1"},{"n":"116716054","t":"Flat · Serala View","p":6050,"b":"","ba":"1"},{"n":"117576533","t":"3 Bedroom House · Seshego","p":6200,"b":"3","ba":"2"},{"n":"117823975","t":"6 Bedroom House · Woodlands Estate","p":30000,"b":"6","ba":"4.5"},{"n":"117320174","t":"2 Bedroom Flat · Woodlands Estate","p":10600,"b":"2","ba":"1"}];
+let LISTINGS=[{"n":"117815681","t":"1 Bedroom Flat · Annadale","p":4500,"b":"1","ba":"1"},{"n":"112682934","t":"2 Bedroom Flat · Bendor","p":16915,"b":"2","ba":"2"},{"n":"117901578","t":"2 Bedroom Townhouse · Bendor","p":7800,"b":"2","ba":"1"},{"n":"115393765","t":"3 Bedroom Flat · Bendor","p":15900,"b":"3","ba":"3"},{"n":"116453548","t":"Bachelor Flat · Dalmada AH","p":4800,"b":"","ba":"1"},{"n":"117842667","t":"3 Bedroom House · Emdo Park","p":8920,"b":"3","ba":""},{"n":"116275049","t":"3 Bedroom House · Emdo Park","p":6950,"b":"3","ba":"2"},{"n":"117602757","t":"Bachelor Flat · Fauna Park","p":7200,"b":"","ba":"1"},{"n":"116783308","t":"3 Bedroom House · Flora Park","p":10000,"b":"3","ba":"2.5"},{"n":"117911239","t":"Bachelor Flat · Flora Park","p":3500,"b":"","ba":""},{"n":"116467826","t":"2 Bedroom Flat · Ivydale AH","p":8140,"b":"2","ba":"2"},{"n":"117527835","t":"3 Bedroom House · Lesedi Park","p":7000,"b":"3","ba":"2"},{"n":"116629365","t":"2 Bedroom Flat · Polokwane Central","p":9050,"b":"2","ba":"1"},{"n":"116883031","t":"2 Bedroom Flat · Polokwane Central","p":10950,"b":"2","ba":"1.5"},{"n":"117804850","t":"2 Bedroom Flat · Polokwane Central · ref 117804850","p":5950,"b":"2","ba":"1"},{"n":"117906079","t":"2 Bedroom Flat · Polokwane Central · ref 117906079","p":5950,"b":"2","ba":"1"},{"n":"116833657","t":"2 Bedroom House · Polokwane Central","p":6500,"b":"2","ba":"1"},{"n":"116944367","t":"House · Polokwane Central","p":2700,"b":"","ba":"1"},{"n":"116716054","t":"Bachelor Flat · Serala View","p":6050,"b":"","ba":"1"},{"n":"117576533","t":"3 Bedroom House · Seshego","p":6200,"b":"3","ba":"2"},{"n":"115017218","t":"4 Bedroom House · Southern Gateway","p":8800,"b":"4","ba":"2"},{"n":"117823975","t":"6 Bedroom House · Woodlands Estate","p":30000,"b":"6","ba":"4.5"}]; /* fallback copy; the live list loads from listings.json */
 
 const $=id=>document.getElementById(id);
 const R=n=>'R'+Math.round(n).toLocaleString('en-ZA').replace(/,/g,' ').replace(/ /g,' ');
@@ -276,14 +276,23 @@ const nice=d=>{if(!d)return'';const m=d.match(/^(\d{4})-(\d{2})-(\d{2})$/);retur
 const segVal=id=>($(id).querySelector('.on')||{}).dataset.v;
 let fromLink='';
 
-/* property picker */
-(function(){
-  const s=$('prop');
+/* property picker: built from LISTINGS, then refreshed from listings.json */
+function buildPicker(){
+  const s=$('prop'), keep=s.value;
   s.innerHTML='<option value="">Choose a property…</option>'+LISTINGS.map(l=>'<option value="'+l.n+'">'+l.t+' — '+R(l.p)+' pm</option>').join('')+
     '<option value="other">Another property / not listed</option>';
   const m=(location.hash||'').match(/^#p-(\d{6,})$/);
-  if(m){ if(LISTINGS.some(l=>l.n===m[1]))s.value=m[1]; else {s.value='other';$('other').value=m[1];} fromLink=m[1]; }
-  s.addEventListener('change',showProp); showProp();
+  if(keep && (keep==='other' || LISTINGS.some(l=>l.n===keep))) s.value=keep;
+  else if(m){ if(LISTINGS.some(l=>l.n===m[1]))s.value=m[1]; else {s.value='other';$('other').value=m[1];} fromLink=m[1]; }
+  showProp();
+}
+(function(){
+  $('prop').addEventListener('change',showProp);
+  buildPicker();
+  fetch('listings.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).then(d=>{
+    const list=Array.isArray(d)?d:(d&&d.listings);
+    if(Array.isArray(list)&&list.length){ LISTINGS=list; buildPicker(); }
+  }).catch(()=>{});
 })();
 function curProp(){return LISTINGS.find(l=>l.n===$('prop').value)||null}
 function showProp(){
