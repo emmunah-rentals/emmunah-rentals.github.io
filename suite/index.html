@@ -992,7 +992,18 @@ e.g. Mokgolane Daisy Mamadidi, ID 9304040204080, 079 787 1076, Unit 8 Olive Ridg
       <div class="f"><label>Special instructions</label><input id="c_special" placeholder="blank = Breakdown attached"></div>
     </div>
     <div class="panel">
-      <h2>Claim lines</h2>
+      <h2>Deals in this claim</h2>
+      <div id="claimdeals"></div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+        <button onclick="claimTickAll(true)">Tick all</button>
+        <button onclick="claimTickAll(false)">Untick all</button>
+        <button onclick="claimMarkClaimed()">Mark ticked as claimed</button>
+        <label style="font-size:11.5px;display:flex;align-items:center;gap:4px"><input type="checkbox" id="c_showclaimed" onchange="claimChanged()"> Show claimed</label>
+      </div>
+      <p class="hint">Every saved deal that is paid (Signing, Move-in or Active, or lease signed) is listed and ticked. Untick any you are not claiming now. After you submit, <em>Mark ticked as claimed</em> so they drop off the next claim. Save a deal for it to appear here.</p>
+    </div>
+    <div class="panel">
+      <h2>Claim lines &mdash; this deal</h2>
       <table class="fee" style="width:100%"><tbody id="claimrows"></tbody></table>
       <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
         <button onclick="claimAdd('New fee','amt',0,false)">+ Add fee</button>
@@ -1270,10 +1281,18 @@ function claimClosed(){
 function claimTenant(){
   return V('l_tenant')||((V('a_first')+' '+V('a_last')).trim())||(V('a_co'))||'';
 }
-function claimCalc(){
-  const base=N('c_base')||N('rent');
-  const rate=(V('c_vat')===''?15:N('c_vat'))/100;
-  const lines=claimRows().map(l=>{
+function claimCalc(){return claimCalcData(snapshot())}
+/* the claim for any deal, worked out from its saved fields (or the live ones) */
+function claimCalcData(d){
+  d=d||{};
+  const num=k=>parseFloat(d[k])||0;
+  const base=num('c_base')||num('rent');
+  const rate=((d.c_vat===''||d.c_vat==null)?15:num('c_vat'))/100;
+  const fz=d.fees||[];
+  const ff=fz.find(x=>/facilitation/i.test(x.name||''));
+  const std=[{name:"Commission",mode:"pct",val:num('m_comm')||10,vat:true},
+             {name:"Agent facilitation fee",mode:"amt",val:ff?(Number(ff.amt)||0):1000,vat:false}];
+  const lines=((d.claim&&d.claim.length)?d.claim:std).map(l=>{
     const gross=r2(l.mode==='pct'?base*(Number(l.val)||0)/100:(Number(l.val)||0));
     const vat=l.vat?r2(gross-gross/(1+rate)):0;
     return{...l,gross,vat,net:r2(gross-vat)};
@@ -1293,6 +1312,93 @@ function claimDesc(){
   const what=c.lines.filter(l=>l.net).map(l=>l.name.toLowerCase()).join(' & ')||'rental claim';
   const t=claimTenant(), st=V('l_start');
   return what.charAt(0).toUpperCase()+what.slice(1)+' \u2014 '+(V('ref')||'property')+(t?' ('+t+')':'')+(st?', lease from '+st:'');
+}
+
+/* ---- all paid deals in one claim ---- */
+const CLAIM_SEL_K='emmunah_claim_sel', CLAIMED_K='emmunah_claimed';
+const claimJ=k=>{try{return JSON.parse(localStorage.getItem(k)||'{}')||{}}catch(e){return{}}};
+const claimJset=(k,o)=>{try{localStorage.setItem(k,JSON.stringify(o))}catch(e){}};
+function claimRecClosed(r){
+  const i=STAGES.indexOf(r.stage||'');
+  if(i>=7&&i<=9)return true;
+  return !!(r.data&&r.data.chk&&r.data.chk.chk_m_lease);
+}
+function claimAddr(d){
+  const ref=(d.ref||'').trim(), a=(d.addr||'').split('\n')[0].trim();
+  if(/#\d/.test(ref)&&/\d/.test(a))return a;
+  return ref||a||'(no property)';
+}
+/* every paid deal, with the open deal's unsaved edits used in place of its saved copy */
+function claimPool(){
+  const out=[]; let curIn=false;
+  hist().forEach(r=>{
+    if(!r||!r.data)return;
+    if(CURRENT_DEAL_ID&&r.id===CURRENT_DEAL_ID){
+      curIn=true;
+      if(!claimClosed())return;
+      out.push({id:r.id,cur:true,ref:V('ref'),tenant:claimTenant(),date:V('qdate'),data:snapshot()});return;
+    }
+    if(!claimRecClosed(r))return;
+    out.push({id:r.id,cur:false,ref:r.ref,tenant:r.tenant,date:r.date,data:r.data});
+  });
+  if(!curIn&&claimClosed())out.unshift({id:'__cur',cur:true,ref:V('ref'),tenant:claimTenant(),date:V('qdate'),data:snapshot(),unsaved:true});
+  const sel=claimJ(CLAIM_SEL_K), done=claimJ(CLAIMED_K), show=CK('c_showclaimed');
+  return out.map(x=>{
+    x.claimed=!!done[x.id];
+    x.on=(sel[x.id]!==undefined)?!!sel[x.id]:!x.claimed;
+    x.calc=claimCalcData(x.data);
+    x.addr=claimAddr({ref:x.ref,addr:x.data.addr});
+    return x;
+  }).filter(x=>show||!x.claimed||x.on);
+}
+/* the deals going on this claim; with none paid yet, the open deal as a draft */
+function claimIncluded(){
+  const inc=claimPool().filter(x=>x.on);
+  if(inc.length)return inc;
+  return[{id:'__cur',cur:true,draft:true,ref:V('ref'),tenant:claimTenant(),date:V('qdate'),data:snapshot(),
+          calc:claimCalc(),addr:claimAddr({ref:V('ref'),addr:V('addr')})}];
+}
+/* one row of the commission form */
+function claimCols(c){
+  const o={comm:0,agent:0,facil:0,insp:0,entry:0,other:0,pcts:[],names:[]};
+  c.lines.forEach(l=>{
+    const n=(l.name||'').toLowerCase();
+    if(/facilit/.test(n))o.facil+=l.net;
+    else if(/inspect/.test(n))o.insp+=l.net;
+    else if(/entry|exit/.test(n))o.entry+=l.net;
+    else if(l.mode==='pct'||/comm/.test(n)){o.comm+=l.gross;o.agent+=l.net;if(l.mode==='pct')o.pcts.push(Number(l.val)||0);o.names.push('Commission')}
+    else{o.other+=l.net;o.names.push(l.name||'Fee')}
+  });
+  ['comm','agent','facil','insp','entry','other'].forEach(k=>o[k]=r2(o[k]));
+  o.total=r2(o.agent+o.facil+o.insp+o.entry+o.other);
+  o.claimFor=[...new Set(o.names)].join(', ')||'Fees';
+  return o;
+}
+function claimToggle(id,on){const s=claimJ(CLAIM_SEL_K);s[id]=on;claimJset(CLAIM_SEL_K,s);claimChanged()}
+function claimTickAll(on){const s=claimJ(CLAIM_SEL_K);claimPool().forEach(x=>{s[x.id]=on});claimJset(CLAIM_SEL_K,s);claimChanged()}
+function claimMarkClaimed(){
+  const inc=claimPool().filter(x=>x.on&&x.id!=='__cur');
+  if(!inc.length){flash('Tick saved deals first.');return}
+  if(!confirm('Mark '+inc.length+' deal'+(inc.length>1?'s':'')+' as claimed? They will be left off the next claim (tick Show claimed to see them again).'))return;
+  const d=claimJ(CLAIMED_K),s=claimJ(CLAIM_SEL_K),t=new Date().toISOString().slice(0,10);
+  inc.forEach(x=>{d[x.id]=t;delete s[x.id]});
+  claimJset(CLAIMED_K,d);claimJset(CLAIM_SEL_K,s);claimChanged();flash(inc.length+' marked as claimed.');
+}
+function renderClaimDeals(){
+  const b=EL('claimdeals'); if(!b)return;
+  const pool=claimPool();
+  if(!pool.length){b.innerHTML='<p class="hint" style="margin:0">No paid deals yet. Deals appear here once saved at Signing, Move-in or Active.</p>';return}
+  let tot=0,n=0;
+  b.innerHTML='<div style="max-height:260px;overflow:auto">'+pool.map(x=>{
+    const t=claimCols(x.calc).total; if(x.on){tot+=t;n++}
+    return '<label style="display:flex;align-items:flex-start;gap:6px;padding:4px 0;border-bottom:1px solid #eee;font-size:11.5px;cursor:pointer">'+
+      '<input type="checkbox" '+(x.on?'checked':'')+' onchange="claimToggle(\''+x.id+'\',this.checked)" style="margin-top:2px">'+
+      '<span style="flex:1">'+esc(x.addr)+(x.cur?' <span style="color:#1f7a44">(open)</span>':'')+
+      (x.claimed?' <span style="color:#8a5a08">claimed '+esc(claimJ(CLAIMED_K)[x.id]||'')+'</span>':'')+
+      '<br><span style="color:#777">'+esc(x.tenant||'')+(x.date?' \u00b7 '+esc(x.date):'')+'</span></span>'+
+      '<b>'+money(t)+'</b></label>';
+  }).join('')+'</div>'+
+  '<div style="display:flex;justify-content:space-between;font-size:13px;margin-top:6px"><span>'+n+' deal'+(n===1?'':'s')+' ticked</span><b>'+money(r2(tot))+'</b></div>';
 }
 
 /* side panel: editable lines */
@@ -1323,6 +1429,7 @@ function renderClaimRows(){
   claimSummary();
 }
 function claimSummary(){
+  try{renderClaimDeals()}catch(e){}
   const b=EL('claimsum'); if(!b)return;
   const c=claimCalc();
   b.innerHTML='<div style="background:#eef7f1;border-radius:7px;padding:9px 11px">'+
@@ -1355,23 +1462,36 @@ function claimWatch(){
   if(CUR!=='claim')claimSummary();
 }
 
-/* the document: page 1 = the claim requisition form, page 2 = the breakdown */
+/* the document: page 1 = the claim requisition form, page 2 = the rental commission form */
 function renderClaim(){
   claimStatus();claimSummary();
-  const c=claimCalc();
+  const inc=claimIncluded();
+  const rows=inc.map(x=>({x,o:claimCols(x.calc)}));
+  const T={};['comm','agent','facil','insp','entry','other','total'].forEach(k=>T[k]=r2(rows.reduce((s,r)=>s+r.o[k],0)));
+  const one=inc.length===1;
+  const date=V('c_date')||V('qdate');
   const L=(label,val,grow)=>'<span style="white-space:nowrap">'+label+'</span>'+
     '<span style="flex:'+(grow||1)+' 1 0;border-bottom:.9pt solid #111;padding:0 3px;min-height:1.2em">'+(val?esc(val):'&nbsp;')+'</span>';
   const RW=(inner,gap)=>'<div style="display:flex;align-items:baseline;gap:2.2mm;margin-bottom:'+(gap?'5mm':'2.2mm')+'">'+inner+'</div>';
   const rule='<div style="border-top:.9pt solid #000;margin:5mm 0 3mm"></div>';
-  const date=V('c_date')||V('qdate');
   const block=(who,title)=>RW(L(who,'',1.6)+L('Signature:','',1))+'<div style="margin:0 0 2.2mm">Title: '+title+'</div>'+RW(L('Date:',''));
+  let desc=V('c_desc');
+  if(!desc){
+    if(one&&inc[0].cur)desc=claimDesc();
+    else{
+      const parts=[];if(T.agent)parts.push('commission');if(T.facil)parts.push('facilitation fees');if(T.insp)parts.push('inspection fees');if(T.entry)parts.push('entry / exit fees');if(T.other)parts.push('other fees');
+      const w=parts.join(', ').replace(/, ([^,]*)$/,' & $1')||'rental claim';
+      desc=w.charAt(0).toUpperCase()+w.slice(1)+' \u2014 '+inc.length+' deal'+(one?'':'s')+': '+inc.map(x=>x.addr).join('; ');
+    }
+  }
+  const acct=V('c_acct')||(one?(inc[0].ref||''):'');
   const page1='<div class="sheet" style="padding-top:0;padding-bottom:0">'+
     '<div style="height:40mm"></div>'+
     '<div style="font-size:11pt;line-height:1.75;padding:0 2mm">'+
     '<div style="font-weight:700;font-size:12.5pt;margin:0 0 6mm">Cash / Claim Requisition Form: Rentals</div>'+
     RW(L('Request date:',date))+
-    RW(L('Amount:',c.tot?money(c.tot):'',1)+L('Account No.:',V('c_acct')||V('ref'),1),true)+
-    RW(L('Description of request/claim:',claimDesc()))+
+    RW(L('Amount:',T.total?money(T.total):'',1)+L('Account No.:',acct,1),true)+
+    RW(L('Description of request/claim:',desc))+
     RW(L('Special instructions:',V('c_special')||'Breakdown attached'),true)+
     RW(L('Requested by:',claimAgent(),1.6)+L('Signature:','',1))+
     RW(L('Title:',V('c_title')||'Rental Agent'))+
@@ -1381,25 +1501,43 @@ function renderClaim(){
     block('Reviewed by:','Financial Manger')+rule+
     block('Approved by:','Chief Executive Officer')+
     '</div></div>';
-  const kv=(k,v)=>'<tr><td style="width:38%;font-weight:700;padding:3px 9px;border:.8pt solid #b9b9b9">'+k+'</td><td style="padding:3px 9px;border:.8pt solid #b9b9b9">'+(v?esc(v):'&nbsp;')+'</td></tr>';
-  const rows=c.lines.map(l=>'<tr><td>'+esc(l.name)+'</td>'+
-    '<td>'+(l.mode==='pct'?(Number(l.val)||0)+'% of '+money(c.base):'Fixed')+'</td>'+
-    '<td class="amt">'+money(l.gross)+'</td><td class="amt">'+(l.vat?'('+money(l.vat)+')':'&mdash;')+'</td><td class="amt">'+money(l.net)+'</td></tr>').join('');
-  const page2='<div class="sheet" style="padding-top:0;padding-bottom:0">'+
+  /* page 2: the rental commission form, one row per deal */
+  const pcts=[...new Set(rows.flatMap(r=>r.o.pcts))];
+  const hasOther=T.other>0;
+  const R=v=>v?money(v):'';
+  const td='padding:3px 5px;border:.8pt solid #000;font-size:8.6pt;vertical-align:top';
+  const th=td+';font-weight:700';
+  const tdA=td+';text-align:right;white-space:nowrap';
+  const head='<tr><td style="'+th+';width:'+(hasOther?'21':'24')+'%">PROPERTY ADDRESS</td><td style="'+th+'">RENT</td>'+
+    '<td style="'+th+'">COMM'+(pcts.length===1?'('+pcts[0]+'%)':'')+'</td><td style="'+th+'">Claim for</td>'+
+    '<td style="'+th+'">Facilitation fee</td><td style="'+th+'">Agent Comm</td><td style="'+th+'">INSPECTION FEE</td>'+
+    '<td style="'+th+'">Entry / Exit</td>'+(hasOther?'<td style="'+th+'">Other</td>':'')+'</tr>';
+  const line=r=>{const d=r.x.data||{};
+    return '<tr><td style="'+td+';font-weight:700">'+esc(r.x.addr)+(r.x.tenant?'<div style="font-weight:400;font-size:7.4pt;color:#444">'+esc(r.x.tenant)+'</div>':'')+'</td>'+
+    '<td style="'+tdA+'">'+R(r.x.calc.base||parseFloat(d.rent))+'</td><td style="'+tdA+'">'+R(r.o.comm)+'</td>'+
+    '<td style="'+td+'">'+esc(r.o.claimFor)+'</td><td style="'+tdA+'">'+R(r.o.facil)+'</td><td style="'+tdA+'">'+R(r.o.agent)+'</td>'+
+    '<td style="'+tdA+'">'+R(r.o.insp)+'</td><td style="'+tdA+'">'+R(r.o.entry)+'</td>'+(hasOther?'<td style="'+tdA+'">'+R(r.o.other)+'</td>':'')+'</tr>'};
+  const blank='<tr>'+'<td style="'+td+'">&nbsp;</td>'.repeat(hasOther?9:8)+'</tr>';
+  const sh='padding:3px 5px;font-size:8.6pt;font-weight:700;text-align:right;white-space:nowrap;background:#d9d9d9;border:.8pt solid #000';
+  const totals='<tr><td style="border:none"></td><td style="border:none"></td><td style="'+sh+'">'+money(T.comm)+'</td><td style="border:none"></td>'+
+    '<td style="'+sh+'">'+money(T.facil)+'</td><td style="'+sh+'">'+money(T.agent)+'</td><td style="'+sh+'">'+money(T.insp)+'</td>'+
+    '<td style="'+sh+'">'+money(T.entry)+'</td>'+(hasOther?'<td style="'+sh+'">'+money(T.other)+'</td>':'')+'</tr>';
+  const PER=24, chunks=[];
+  for(let i=0;i<rows.length;i+=PER)chunks.push(rows.slice(i,i+PER));
+  if(!chunks.length)chunks.push([]);
+  const rate=inc[0]&&inc[0].calc?inc[0].calc.rate:0.15;
+  const page2=chunks.map((ch,ci)=>{
+    const last=ci===chunks.length-1;
+    const pad=last?Math.max(0,3-ch.length):0;
+    return '<div class="sheet" style="padding-top:0;padding-bottom:0">'+
     '<div style="height:40mm"></div>'+
-    '<div style="text-align:right;padding-right:4mm;font-size:12pt">CLAIM BREAKDOWN</div>'+
-    '<div style="text-align:right;padding-right:4mm;font-size:10.5pt;margin-top:2mm">Date: '+or(date)+'</div>'+
-    '<table style="width:100%;margin-top:7mm;font-size:10pt;border-collapse:collapse">'+
-    kv('Property',V('ref'))+kv('Address',V('addr').replace(/\n/g,', '))+kv('Tenant',claimTenant())+
-    kv('Landlord',V('m_owner'))+kv('Lease period',[V('l_start'),V('l_end')].filter(Boolean).join(' to '))+
-    kv('Monthly rent',N('rent')?money(N('rent')):'')+kv('Administrator',ADMIN())+kv('Agent',claimAgent())+
-    '</table>'+
-    '<table class="items" style="width:100%;margin-top:7mm;table-layout:fixed">'+
-    '<tr class="hd"><td style="width:31%">Description</td><td style="width:23%">Basis</td><td style="width:15%">Amount</td><td style="width:15%">Less VAT</td><td style="width:16%">Claim (R)</td></tr>'+
-    rows+
-    '<tr class="sum"><td colspan="4">Total claim</td><td class="amt">'+money(c.tot)+'</td></tr></table>'+
-    '<p style="font-size:9.5pt;margin:7px 0 0;color:#333">VAT is taken out of a line at '+r2(c.rate*100)+'% (amount \u00f7 '+(1+c.rate).toFixed(2)+') where ticked.</p>'+
+    '<div style="text-align:center;font-weight:700;font-size:12pt;text-decoration:underline;margin:0 0 6mm">RENTAL COMMISSION FORM'+(chunks.length>1?' ('+(ci+1)+' of '+chunks.length+')':'')+'</div>'+
+    '<div style="display:flex;justify-content:space-between;font-size:10pt;margin:0 0 4mm"><span><b>RENTAL AGENT:</b>&nbsp; '+esc(claimAgent())+'</span><span><b>Date:</b> '+or(date)+'</span></div>'+
+    '<table style="width:100%;border-collapse:collapse;table-layout:auto">'+head+ch.map(line).join('')+blank.repeat(pad)+(last?totals:'')+'</table>'+
+    (last?'<div style="display:flex;gap:10mm;font-size:10.5pt;font-weight:700;margin-top:7mm"><span style="width:32mm">Total comm:</span><span>'+money(T.total)+'</span></div>'+
+      '<p style="font-size:8.5pt;margin:5mm 0 0;color:#333">Agent Comm is the commission with VAT taken out at '+r2(rate*100)+'% (amount \u00f7 '+(1+rate).toFixed(2)+'). Total comm = facilitation fees + agent comm + inspection'+(hasOther?' + entry / exit + other fees.':' + entry / exit fees.')+'</p>':'')+
     '</div>';
+  }).join('');
   EL('d-claim').innerHTML=page1+page2;
 }
 
@@ -2189,7 +2327,7 @@ function saveDeal(){
     if(blob.length>1200000){flash('Deal saved \u2014 hand edits were too large to store with it.');renderHist();return}
     LSset('emmunah_ov_'+id,blob);
   }
-  renderHist();renderPipe();STALE.deals=1;if(CUR==='deals')renderDoc('deals');flash('Deal saved \u2014 stage: '+(V('d_stage')||STAGES[0])+'.');
+  renderHist();renderPipe();STALE.deals=1;STALE.claim=1;if(CUR==='deals')renderDoc('deals');if(CUR==='claim')renderDoc('claim');flash('Deal saved \u2014 stage: '+(V('d_stage')||STAGES[0])+'.');
 }
 function loadDeal(i){
   const d=hist()[i];if(!d||!d.data)return;
