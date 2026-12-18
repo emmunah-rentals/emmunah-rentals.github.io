@@ -72,6 +72,29 @@
   .paybox dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:0;font-size:15px}
   .paybox dt{color:var(--ink3)}.paybox dd{margin:0;font-weight:600;word-break:break-word}
   ol.next{padding-left:20px;margin:10px 0 0;font-size:15px;color:var(--ink2)} ol.next li{margin:6px 0}
+  /* photo picker */
+  .pgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:0 0 6px}
+  @media(min-width:620px){.pgrid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+  .pc{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;background:#fff;border-radius:14px;overflow:hidden;box-shadow:0 0 0 1px var(--hair);transition:box-shadow .15s,transform .15s;-webkit-tap-highlight-color:transparent}
+  .pc:hover{transform:translateY(-1px);box-shadow:0 0 0 1px var(--hair2),0 6px 16px rgba(0,0,0,.06)}
+  .pc:focus-visible{box-shadow:var(--ring)}
+  .pc.on{box-shadow:0 0 0 2px var(--g),0 6px 16px rgba(31,122,68,.15)}
+  .pc .ph{position:relative;aspect-ratio:4/3;background:#ececf0 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b0b0b5' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 10.5 12 3l9 7.5'/%3E%3Cpath d='M5 9.5V21h14V9.5'/%3E%3Cpath d='M10 21v-6h4v6'/%3E%3C/svg%3E") center/30px no-repeat}
+  .pc .ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+  .pc .pp{position:absolute;left:8px;bottom:8px;background:rgba(0,0,0,.62);color:#fff;font-weight:700;font-size:13px;padding:4px 8px;border-radius:8px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+  .pc .pp small{font-weight:400;opacity:.85}
+  .pc .tick{position:absolute;right:8px;top:8px;width:24px;height:24px;border-radius:50%;background:var(--g);color:#fff;display:none;align-items:center;justify-content:center;font-size:14px;font-weight:700}
+  .pc.on .tick{display:flex}
+  .pc .pi{padding:9px 11px 11px}
+  .pc .pi b{display:block;font-size:14px;line-height:1.25;letter-spacing:-.01em}
+  .pc .pi span{display:block;font-size:12.5px;color:var(--ink2);margin-top:2px}
+  .pc.oth .ph{background:var(--gt);display:flex;align-items:center;justify-content:center;font-size:30px;color:var(--g)}
+  .pchange{all:unset;cursor:pointer;color:var(--g);font-weight:600;font-size:15px;margin-top:10px;display:inline-block}
+  .prop.wph{padding:0;overflow:hidden;align-items:stretch}
+  .prop.wph .pimg{width:92px;flex:0 0 auto;background:#e4ece7 center/cover no-repeat}
+  .prop.wph>div:not(.pimg){padding:14px 0}
+  .prop.wph .pr{padding:14px 14px 14px 0;font-size:16px}
+  #prop.bad+.pgrid,.pgrid.bad{outline:2px solid var(--red);outline-offset:4px;border-radius:14px}
   .hide{display:none!important}
   @media(max-width:420px){.g2{grid-template-columns:1fr}h1{font-size:27px}}
 
@@ -126,9 +149,11 @@
       <section class="card">
         <h2>The property</h2>
         <p class="sub">Which home are you applying for?</p>
-        <div class="f"><select id="prop" aria-label="Property"></select></div>
+        <select id="prop" aria-label="Property" class="hide"></select>
+        <div class="pgrid" id="pgrid" role="listbox" aria-label="Choose a property"></div>
         <div class="f hide" id="otherwrap"><label class="l" for="other">Which property? <i>(address or listing number)</i></label><input id="other" placeholder="e.g. 12 Ivy Park or 117725564"></div>
         <div id="propcard"></div>
+        <button type="button" class="pchange hide" id="pchange">Change property</button>
       </section>
 
       <section class="card">
@@ -266,7 +291,7 @@
 <script>
 /* ---- settings ---- */
 const AGENT={name:'Mashoto',wa:'27635199939',show:'063 519 9939'};
-let LISTINGS=[{"n":"117815681","t":"1 Bedroom Flat · Annadale","p":4500,"b":"1","ba":"1"},{"n":"112682934","t":"2 Bedroom Flat · Bendor","p":16915,"b":"2","ba":"2"},{"n":"117901578","t":"2 Bedroom Townhouse · Bendor","p":7800,"b":"2","ba":"1"},{"n":"115393765","t":"3 Bedroom Flat · Bendor","p":15900,"b":"3","ba":"3"},{"n":"116453548","t":"Bachelor Flat · Dalmada AH","p":4800,"b":"","ba":"1"},{"n":"117842667","t":"3 Bedroom House · Emdo Park","p":8920,"b":"3","ba":""},{"n":"116275049","t":"3 Bedroom House · Emdo Park","p":6950,"b":"3","ba":"2"},{"n":"117602757","t":"Bachelor Flat · Fauna Park","p":7200,"b":"","ba":"1"},{"n":"116783308","t":"3 Bedroom House · Flora Park","p":10000,"b":"3","ba":"2.5"},{"n":"117911239","t":"Bachelor Flat · Flora Park","p":3500,"b":"","ba":""},{"n":"116467826","t":"2 Bedroom Flat · Ivydale AH","p":8140,"b":"2","ba":"2"},{"n":"117527835","t":"3 Bedroom House · Lesedi Park","p":7000,"b":"3","ba":"2"},{"n":"116629365","t":"2 Bedroom Flat · Polokwane Central","p":9050,"b":"2","ba":"1"},{"n":"116883031","t":"2 Bedroom Flat · Polokwane Central","p":10950,"b":"2","ba":"1.5"},{"n":"117804850","t":"2 Bedroom Flat · Polokwane Central · ref 117804850","p":5950,"b":"2","ba":"1"},{"n":"117906079","t":"2 Bedroom Flat · Polokwane Central · ref 117906079","p":5950,"b":"2","ba":"1"},{"n":"116833657","t":"2 Bedroom House · Polokwane Central","p":6500,"b":"2","ba":"1"},{"n":"116944367","t":"House · Polokwane Central","p":2700,"b":"","ba":"1"},{"n":"116716054","t":"Bachelor Flat · Serala View","p":6050,"b":"","ba":"1"},{"n":"117576533","t":"3 Bedroom House · Seshego","p":6200,"b":"3","ba":"2"},{"n":"115017218","t":"4 Bedroom House · Southern Gateway","p":8800,"b":"4","ba":"2"},{"n":"117823975","t":"6 Bedroom House · Woodlands Estate","p":30000,"b":"6","ba":"4.5"}]; /* fallback copy; the live list loads from listings.json */
+let LISTINGS=[{"n":"117815681","t":"1 Bedroom Flat · Annadale","p":4500,"b":"1","ba":"1","img":"https://images.prop24.com/390238769"},{"n":"112682934","t":"2 Bedroom Flat · Bendor","p":16915,"b":"2","ba":"2","img":"https://images.prop24.com/307080619"},{"n":"117901578","t":"2 Bedroom Townhouse · Bendor","p":7800,"b":"2","ba":"1","img":"https://images.prop24.com/391487139"},{"n":"115393765","t":"3 Bedroom Flat · Bendor","p":15900,"b":"3","ba":"3","img":"https://images.prop24.com/348475082"},{"n":"116453548","t":"Bachelor Flat · Dalmada AH","p":4800,"b":"","ba":"1","img":"https://images.prop24.com/325792406"},{"n":"117842667","t":"3 Bedroom House · Emdo Park","p":8920,"b":"3","ba":"","img":"https://images.prop24.com/390745189"},{"n":"116275049","t":"3 Bedroom House · Emdo Park","p":6950,"b":"3","ba":"2","img":"https://images.prop24.com/362218284"},{"n":"117602757","t":"Bachelor Flat · Fauna Park","p":7200,"b":"","ba":"1","img":"https://images.prop24.com/386234192"},{"n":"116783308","t":"3 Bedroom House · Flora Park","p":10000,"b":"3","ba":"2.5","img":"https://images.prop24.com/371450528"},{"n":"117911239","t":"Bachelor Flat · Flora Park","p":3500,"b":"","ba":"","img":"https://images.prop24.com/391676950"},{"n":"116467826","t":"2 Bedroom Flat · Ivydale AH","p":8140,"b":"2","ba":"2","img":"https://images.prop24.com/365672140"},{"n":"117527835","t":"3 Bedroom House · Lesedi Park","p":7000,"b":"3","ba":"2","img":"https://images.prop24.com/384795470"},{"n":"116629365","t":"2 Bedroom Flat · Polokwane Central","p":9050,"b":"2","ba":"1","img":"https://images.prop24.com/368692988"},{"n":"116883031","t":"2 Bedroom Flat · Polokwane Central","p":10950,"b":"2","ba":"1.5","img":"https://images.prop24.com/387619849"},{"n":"117804850","t":"2 Bedroom Flat · Polokwane Central · ref 117804850","p":5950,"b":"2","ba":"1"},{"n":"117906079","t":"2 Bedroom Flat · Polokwane Central · ref 117906079","p":5950,"b":"2","ba":"1","img":"https://images.prop24.com/391577141"},{"n":"116833657","t":"2 Bedroom House · Polokwane Central","p":6500,"b":"2","ba":"1","img":"https://images.prop24.com/372315037"},{"n":"116944367","t":"House · Polokwane Central","p":2700,"b":"","ba":"1","img":"https://images.prop24.com/374309558"},{"n":"116716054","t":"Bachelor Flat · Serala View","p":6050,"b":"","ba":"1","img":"https://images.prop24.com/366474184"},{"n":"117576533","t":"3 Bedroom House · Seshego","p":6200,"b":"3","ba":"2","img":"https://images.prop24.com/379576210"},{"n":"115017218","t":"4 Bedroom House · Southern Gateway","p":8800,"b":"4","ba":"2","img":"https://images.prop24.com/340918056"},{"n":"117823975","t":"6 Bedroom House · Woodlands Estate","p":30000,"b":"6","ba":"4.5","img":"https://images.prop24.com/390388916"}]; /* fallback copy; the live list loads from listings.json */
 
 const $=id=>document.getElementById(id);
 const R=n=>'R'+Math.round(n).toLocaleString('en-ZA').replace(/,/g,' ').replace(/ /g,' ');
@@ -283,9 +308,33 @@ function buildPicker(){
     '<option value="other">Another property / not listed</option>';
   const m=(location.hash||'').match(/^#p-(\d{6,})$/);
   if(keep && (keep==='other' || LISTINGS.some(l=>l.n===keep))) s.value=keep;
-  else if(m){ if(LISTINGS.some(l=>l.n===m[1]))s.value=m[1]; else {s.value='other';$('other').value=m[1];} fromLink=m[1]; }
+  else if(m){ if(LISTINGS.some(l=>l.n===m[1]))s.value=m[1]; else {s.value='other';$('other').value=m[1];} fromLink=m[1]; PICKOPEN=false; }
+  renderGrid();
   showProp();
 }
+function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+let PICKOPEN=true;
+function bb(l){return [l.b&&l.b!=='0'&&l.b!=='0.5'?l.b+' bed':'',l.ba?l.ba+' bath':''].filter(Boolean).join(' · ')}
+function renderGrid(){
+  const v=$('prop').value;
+  $('pgrid').innerHTML=LISTINGS.map(l=>{
+    const parts=l.t.split(' · ');
+    return '<button type="button" class="pc'+(l.n===v?' on':'')+'" data-n="'+esc(l.n)+'" role="option" aria-selected="'+(l.n===v)+'">'+
+      '<span class="ph">'+(l.img?'<img loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="" src="'+esc(l.img)+'" onerror="this.remove()">':'')+
+      '<span class="pp">'+R(l.p)+'<small> pm</small></span><span class="tick">✓</span></span>'+
+      '<span class="pi"><b>'+esc(parts[0])+'</b><span>'+esc(parts.slice(1).join(' · '))+(bb(l)?' · '+bb(l):'')+'</span></span></button>';
+  }).join('')+
+  '<button type="button" class="pc oth'+(v==='other'?' on':'')+'" data-n="other" role="option"><span class="ph">+<span class="tick">✓</span></span>'+
+  '<span class="pi"><b>Another property</b><span>Not listed here</span></span></button>';
+}
+$('pgrid').addEventListener('click',e=>{
+  const b=e.target.closest('.pc'); if(!b)return;
+  $('prop').value=b.dataset.n; $('prop').classList.remove('bad'); $('pgrid').classList.remove('bad');
+  PICKOPEN=false; renderGrid(); showProp();
+  if(b.dataset.n==='other') setTimeout(()=>$('other').focus(),50);
+  else $('prop').closest('.card').scrollIntoView({behavior:'smooth',block:'start'});
+});
+$('pchange').addEventListener('click',()=>{PICKOPEN=true;showProp();$('pgrid').scrollIntoView({behavior:'smooth',block:'start'})});
 (function(){
   $('prop').addEventListener('change',showProp);
   buildPicker();
@@ -298,7 +347,11 @@ function curProp(){return LISTINGS.find(l=>l.n===$('prop').value)||null}
 function showProp(){
   const p=curProp(), other=$('prop').value==='other';
   $('otherwrap').classList.toggle('hide',!other);
-  $('propcard').innerHTML=p?'<div class="prop"><div><b>'+p.t.split(' · ')[0]+'</b><span>'+p.t.split(' · ')[1]+', Polokwane'+
+  const chosen=!!$('prop').value; if(!chosen)PICKOPEN=true;
+  $('pgrid').classList.toggle('hide',chosen&&!PICKOPEN);
+  $('pchange').classList.toggle('hide',!chosen||PICKOPEN);
+  $('propcard').classList.toggle('hide',chosen&&PICKOPEN);
+  $('propcard').innerHTML=p?'<div class="prop'+(p.img?' wph':'')+'">'+(p.img?'<div class="pimg" style="background-image:url(\''+esc(p.img)+'\')"></div>':'')+'<div><b>'+p.t.split(' · ')[0]+'</b><span>'+p.t.split(' · ')[1]+', Polokwane'+
     ([p.b?p.b+' bed':'',p.ba?p.ba+' bath':''].filter(Boolean).length?' · '+[p.b?p.b+' bed':'',p.ba?p.ba+' bath':''].filter(Boolean).join(' · '):'')+
     ' · #'+p.n+'</span></div><div class="pr">'+R(p.p)+'<small>per month</small></div></div>':'';
   afford();
@@ -338,7 +391,7 @@ function check(){
   const need=(id,test)=>{const e=$(id),good=test?test(e.value):e.value.trim().length>0;e.classList.toggle('bad',!good);if(!good&&ok){e.focus();ok=false}};
   need('first');need('last');need('idno',v=>v.replace(/\s/g,'').length>=6);
   need('cell',v=>v.replace(/\D/g,'').length>=9);need('gross',v=>num(v)>0);
-  if(!$('prop').value){$('prop').classList.add('bad');if(ok){$('prop').focus();ok=false}}else $('prop').classList.remove('bad');
+  if(!$('prop').value){$('prop').classList.add('bad');$('pgrid').classList.add('bad');if(ok){PICKOPEN=true;showProp();$('pgrid').scrollIntoView({behavior:'smooth',block:'center'});ok=false}}else{$('prop').classList.remove('bad');$('pgrid').classList.remove('bad')}
   const c=$('consent').checked; $('consenterr').style.display=c?'none':'block'; if(!c&&ok){ok=false}
   return ok;
 }
