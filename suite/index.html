@@ -548,6 +548,7 @@
       <button id="t-appl" onclick="tab('appl')">Application</button>
       <button id="t-mand" onclick="tab('mand')">Mandate</button>
       <button id="t-lease" onclick="tab('lease')">Lease</button>
+      <button id="t-claim" onclick="tab('claim')">Claim</button>
       <button id="t-upload" onclick="tab('upload')">Viewer</button>
     </div>
     <button id="sidetog" class="sidetog" onclick="toggleSide()" title="Show or hide the side panel">Hide panel</button>
@@ -974,6 +975,35 @@ e.g. Mokgolane Daisy Mamadidi, ID 9304040204080, 079 787 1076, Unit 8 Olive Ridg
   </div>
 
   
+  <!-- CLAIM INPUTS -->
+  <div class="grp" id="g-claim">
+    <div class="panel">
+      <h2>Claim</h2>
+      <div id="claimstat"></div>
+      <div class="g2">
+        <div class="f"><label>Requested by (agent)</label><input id="c_agent"></div>
+        <div class="f"><label>Title</label><input id="c_title" placeholder="Rental Agent"></div>
+        <div class="f"><label>Request date</label><input id="c_date" placeholder="blank = document date"></div>
+        <div class="f"><label>Account no.</label><input id="c_acct" placeholder="blank = property reference"></div>
+        <div class="f"><label>Rent the % lines use (R)</label><input id="c_base" type="number" step="0.01" placeholder="blank = monthly rent"></div>
+        <div class="f"><label>VAT rate (%)</label><input id="c_vat" type="number" step="0.5" placeholder="15"></div>
+      </div>
+      <div class="f"><label>Description of claim</label><textarea id="c_desc" style="min-height:44px" placeholder="blank = written from the deal"></textarea></div>
+      <div class="f"><label>Special instructions</label><input id="c_special" placeholder="blank = Breakdown attached"></div>
+    </div>
+    <div class="panel">
+      <h2>Claim lines</h2>
+      <table class="fee" style="width:100%"><tbody id="claimrows"></tbody></table>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px">
+        <button onclick="claimAdd('New fee','amt',0,false)">+ Add fee</button>
+        <button onclick="claimAdd('Commission','pct',10,true)">+ Add % line</button>
+        <button onclick="claimReset()">Reset to standard</button>
+      </div>
+      <div id="claimsum" style="margin-top:8px"></div>
+      <p class="hint">Standard lines: commission at the mandate&rsquo;s rate (10% unless changed) on the monthly rent with VAT taken out, plus the R1&nbsp;000 agent facilitation fee from the quote. Change any name, rate or amount, tick or untick <em>less VAT</em> per line, add or remove lines.</p>
+    </div>
+  </div>
+
   <div class="panel">
     <h2>Edit this document <span id="ovBadge"></span></h2>
     <div class="row">
@@ -1017,6 +1047,7 @@ e.g. Mokgolane Daisy Mamadidi, ID 9304040204080, 079 787 1076, Unit 8 Olive Ridg
   <div class="doc" id="d-appl"></div>
   <div class="doc" id="d-mand"></div>
   <div class="doc" id="d-lease"></div>
+  <div class="doc" id="d-claim"></div>
   <div class="doc noprint" id="d-upload"></div>
 </div>
 </div>
@@ -1056,7 +1087,7 @@ const ADMIN=()=>EL('adminSel').value==="__other"?V('adminOther'):EL('adminSel').
 const SCREENONLY={deals:1,upload:1};
 function tab(t){
   CUR=t;
-  ['deals','quote','appl','mand','lease','upload'].forEach(k=>{
+  ['deals','quote','appl','mand','lease','claim','upload'].forEach(k=>{
     const tb=EL('t-'+k); if(tb)tb.className=(k===t?'on':'');
     const g=EL('g-'+k);  if(g)g.className='grp'+(k===t?' on':'');
     const d=EL('d-'+k);  if(d)d.className='doc'+(k===t?' on':'')+(SCREENONLY[k]?' noprint':'');
@@ -1214,6 +1245,164 @@ function renderAppl(){
   'together with the documents submitted by me, to do a background on me to process my application.</p>'+
   '</div>';
 }
+/* ---------------- CLAIM FORM (Cash / Claim Requisition: Rentals) ---------------- */
+FIELDS.push("c_agent","c_title","c_date","c_acct","c_base","c_vat","c_desc","c_special");
+let claimLines=null;              // null = standard lines, worked out live from the deal
+let CLAIM_LAST=null;              // last stage index seen, to notice the deal closing
+const CLAIM_AGENT_K='emmunah_claim_agent';
+const r2=n=>Math.round((Number(n)||0)*100)/100;
+function claimFacil(){
+  const f=(typeof fees!=='undefined'?fees:[]).find(x=>/facilitation/i.test(x.name||''));
+  return f?(Number(f.amt)||0):1000;
+}
+function claimStd(){
+  return[{name:"Commission",mode:"pct",val:N('m_comm')||10,vat:true},
+         {name:"Agent facilitation fee",mode:"amt",val:claimFacil(),vat:false}];
+}
+const claimRows=()=>claimLines||claimStd();
+function claimOwn(){if(!claimLines)claimLines=claimStd().map(l=>({...l}))}
+function claimStageIdx(){try{return STAGES.indexOf(V('d_stage'))}catch(e){return -1}}
+function claimClosed(){
+  const i=claimStageIdx();
+  if(i>=7&&i<=9)return true;                 // 8. Signing, 9. Move-in, 10. Active
+  try{return CK('chk_m_lease')}catch(e){return false}
+}
+function claimTenant(){
+  return V('l_tenant')||((V('a_first')+' '+V('a_last')).trim())||(V('a_co'))||'';
+}
+function claimCalc(){
+  const base=N('c_base')||N('rent');
+  const rate=(V('c_vat')===''?15:N('c_vat'))/100;
+  const lines=claimRows().map(l=>{
+    const gross=r2(l.mode==='pct'?base*(Number(l.val)||0)/100:(Number(l.val)||0));
+    const vat=l.vat?r2(gross-gross/(1+rate)):0;
+    return{...l,gross,vat,net:r2(gross-vat)};
+  });
+  const tot=r2(lines.reduce((s,l)=>s+l.net,0));
+  const gross=r2(lines.reduce((s,l)=>s+l.gross,0));
+  const vat=r2(lines.reduce((s,l)=>s+l.vat,0));
+  return{base,rate,lines,tot,gross,vat};
+}
+function claimAgent(){
+  if(V('c_agent'))return V('c_agent');
+  try{return localStorage.getItem(CLAIM_AGENT_K)||'Mashoto Matsi'}catch(e){return 'Mashoto Matsi'}
+}
+function claimDesc(){
+  if(V('c_desc'))return V('c_desc');
+  const c=claimCalc();
+  const what=c.lines.filter(l=>l.net).map(l=>l.name.toLowerCase()).join(' & ')||'rental claim';
+  const t=claimTenant(), st=V('l_start');
+  return what.charAt(0).toUpperCase()+what.slice(1)+' \u2014 '+(V('ref')||'property')+(t?' ('+t+')':'')+(st?', lease from '+st:'');
+}
+
+/* side panel: editable lines */
+function renderClaimRows(){
+  const tb=EL('claimrows'); if(!tb)return;
+  tb.innerHTML='<tr><td style="font-size:10.5px;color:#8a8a84">Line</td><td style="font-size:10.5px;color:#8a8a84">Basis</td>'+
+    '<td style="font-size:10.5px;color:#8a8a84">Value</td><td style="font-size:10.5px;color:#8a8a84;text-align:center">Less VAT</td><td></td></tr>';
+  claimRows().forEach((l,i)=>{
+    const tr=document.createElement('tr');
+    const c1=document.createElement('td');c1.style.width="40%";
+    const n=document.createElement('input');n.value=l.name;
+    n.oninput=e=>{claimOwn();claimLines[i].name=e.target.value;claimChanged()};c1.appendChild(n);
+    const c2=document.createElement('td');c2.style.width="22%";c2.style.paddingLeft="4px";
+    const m=document.createElement('select');
+    m.innerHTML='<option value="pct">% of rent</option><option value="amt">Rand</option>';m.value=l.mode;
+    m.onchange=e=>{claimOwn();claimLines[i].mode=e.target.value;claimChanged()};c2.appendChild(m);
+    const c3=document.createElement('td');c3.style.width="20%";c3.style.paddingLeft="4px";
+    const a=document.createElement('input');a.type="number";a.step="0.01";a.value=l.val;
+    a.oninput=e=>{claimOwn();claimLines[i].val=parseFloat(e.target.value)||0;claimChanged()};c3.appendChild(a);
+    const c4=document.createElement('td');c4.style.width="10%";c4.style.textAlign="center";
+    const v=document.createElement('input');v.type="checkbox";v.checked=!!l.vat;v.title="Take VAT out of this line";
+    v.onchange=e=>{claimOwn();claimLines[i].vat=e.target.checked;claimChanged()};c4.appendChild(v);
+    const c5=document.createElement('td');c5.style.width="8%";
+    const d=document.createElement('button');d.className="del";d.textContent="x";d.title="Remove";
+    d.onclick=()=>{claimOwn();claimLines.splice(i,1);renderClaimRows();claimChanged()};c5.appendChild(d);
+    tr.append(c1,c2,c3,c4,c5);tb.appendChild(tr);
+  });
+  claimSummary();
+}
+function claimSummary(){
+  const b=EL('claimsum'); if(!b)return;
+  const c=claimCalc();
+  b.innerHTML='<div style="background:#eef7f1;border-radius:7px;padding:9px 11px">'+
+    c.lines.map(l=>'<div style="display:flex;justify-content:space-between;font-size:11.5px;margin:2px 0"><span>'+esc(l.name||'(unnamed)')+
+      (l.mode==='pct'?' <span style="color:#777">'+(Number(l.val)||0)+'% of '+money(c.base)+'</span>':'')+
+      (l.vat?' <span style="color:#777">less VAT '+money(l.vat)+'</span>':'')+'</span><b>'+money(l.net)+'</b></div>').join('')+
+    '<div style="display:flex;justify-content:space-between;font-size:13px;border-top:1px solid #cfe3d6;margin-top:5px;padding-top:5px"><span>Claim total</span><b>'+money(c.tot)+'</b></div></div>';
+}
+function claimChanged(){claimSummary();STALE.claim=1;render();try{markDirty()}catch(e){}}
+function claimAdd(name,mode,val,vat){claimOwn();claimLines.push({name,mode,val,vat});renderClaimRows();claimChanged()}
+function claimReset(){claimLines=null;renderClaimRows();claimChanged();flash('Claim lines back to standard.')}
+
+function claimStatus(){
+  const b=EL('claimstat'); if(!b)return;
+  const st=(V('d_stage')||'').replace(/^\d+\.\s*/,'')||'Enquiry';
+  b.innerHTML=claimClosed()
+    ?'<div style="background:#eef7f1;color:#1f7a44;border-radius:7px;padding:7px 10px;font-size:12px;margin-bottom:8px"><b>Deal closed</b> \u2014 the claim is filled in from this deal and ready to print or send to the rentals office.</div>'
+    :'<div style="background:#fbf5e6;color:#8a5a08;border-radius:7px;padding:7px 10px;font-size:12px;margin-bottom:8px"><b>Draft</b> \u2014 this deal is at <b>'+esc(st)+'</b>. The claim is final once the deal reaches Signing or the lease is signed.</div>';
+}
+/* noticed on every render: when the deal moves into Signing / Move-in / Active, the claim is ready */
+function claimWatch(){
+  if(V('c_agent')){try{localStorage.setItem(CLAIM_AGENT_K,V('c_agent'))}catch(e){}}
+  const closed=claimClosed();
+  if(CLAIM_LAST===false&&closed){
+    STALE.claim=1;
+    try{toast('Deal closed \u2014 claim form filled in ('+money(claimCalc().tot)+'). Open the Claim tab to print or send it.')}catch(e){}
+  }
+  CLAIM_LAST=closed;
+  claimStatus();
+  if(CUR!=='claim')claimSummary();
+}
+
+/* the document: page 1 = the claim requisition form, page 2 = the breakdown */
+function renderClaim(){
+  claimStatus();claimSummary();
+  const c=claimCalc();
+  const L=(label,val,grow)=>'<span style="white-space:nowrap">'+label+'</span>'+
+    '<span style="flex:'+(grow||1)+' 1 0;border-bottom:.9pt solid #111;padding:0 3px;min-height:1.2em">'+(val?esc(val):'&nbsp;')+'</span>';
+  const RW=(inner,gap)=>'<div style="display:flex;align-items:baseline;gap:2.2mm;margin-bottom:'+(gap?'5mm':'2.2mm')+'">'+inner+'</div>';
+  const rule='<div style="border-top:.9pt solid #000;margin:5mm 0 3mm"></div>';
+  const date=V('c_date')||V('qdate');
+  const block=(who,title)=>RW(L(who,'',1.6)+L('Signature:','',1))+'<div style="margin:0 0 2.2mm">Title: '+title+'</div>'+RW(L('Date:',''));
+  const page1='<div class="sheet" style="padding-top:0;padding-bottom:0">'+
+    '<div style="height:40mm"></div>'+
+    '<div style="font-size:11pt;line-height:1.75;padding:0 2mm">'+
+    '<div style="font-weight:700;font-size:12.5pt;margin:0 0 6mm">Cash / Claim Requisition Form: Rentals</div>'+
+    RW(L('Request date:',date))+
+    RW(L('Amount:',c.tot?money(c.tot):'',1)+L('Account No.:',V('c_acct')||V('ref'),1),true)+
+    RW(L('Description of request/claim:',claimDesc()))+
+    RW(L('Special instructions:',V('c_special')||'Breakdown attached'),true)+
+    RW(L('Requested by:',claimAgent(),1.6)+L('Signature:','',1))+
+    RW(L('Title:',V('c_title')||'Rental Agent'))+
+    RW(L('Date:',date))+
+    rule+'<div style="font-weight:700;text-align:center;margin:0 0 4mm">PROVIDER / DEPARTMENT MANAGER TO COMPLETE BELOW</div>'+
+    block('Reviewed by:','Rental Manager')+rule+
+    block('Reviewed by:','Financial Manger')+rule+
+    block('Approved by:','Chief Executive Officer')+
+    '</div></div>';
+  const kv=(k,v)=>'<tr><td style="width:38%;font-weight:700;padding:3px 9px;border:.8pt solid #b9b9b9">'+k+'</td><td style="padding:3px 9px;border:.8pt solid #b9b9b9">'+(v?esc(v):'&nbsp;')+'</td></tr>';
+  const rows=c.lines.map(l=>'<tr><td>'+esc(l.name)+'</td>'+
+    '<td>'+(l.mode==='pct'?(Number(l.val)||0)+'% of '+money(c.base):'Fixed')+'</td>'+
+    '<td class="amt">'+money(l.gross)+'</td><td class="amt">'+(l.vat?'('+money(l.vat)+')':'&mdash;')+'</td><td class="amt">'+money(l.net)+'</td></tr>').join('');
+  const page2='<div class="sheet" style="padding-top:0;padding-bottom:0">'+
+    '<div style="height:40mm"></div>'+
+    '<div style="text-align:right;padding-right:4mm;font-size:12pt">CLAIM BREAKDOWN</div>'+
+    '<div style="text-align:right;padding-right:4mm;font-size:10.5pt;margin-top:2mm">Date: '+or(date)+'</div>'+
+    '<table style="width:100%;margin-top:7mm;font-size:10pt;border-collapse:collapse">'+
+    kv('Property',V('ref'))+kv('Address',V('addr').replace(/\n/g,', '))+kv('Tenant',claimTenant())+
+    kv('Landlord',V('m_owner'))+kv('Lease period',[V('l_start'),V('l_end')].filter(Boolean).join(' to '))+
+    kv('Monthly rent',N('rent')?money(N('rent')):'')+kv('Administrator',ADMIN())+kv('Agent',claimAgent())+
+    '</table>'+
+    '<table class="items" style="width:100%;margin-top:7mm;table-layout:fixed">'+
+    '<tr class="hd"><td style="width:31%">Description</td><td style="width:23%">Basis</td><td style="width:15%">Amount</td><td style="width:15%">Less VAT</td><td style="width:16%">Claim (R)</td></tr>'+
+    rows+
+    '<tr class="sum"><td colspan="4">Total claim</td><td class="amt">'+money(c.tot)+'</td></tr></table>'+
+    '<p style="font-size:9.5pt;margin:7px 0 0;color:#333">VAT is taken out of a line at '+r2(c.rate*100)+'% (amount \u00f7 '+(1+c.rate).toFixed(2)+') where ticked.</p>'+
+    '</div>';
+  EL('d-claim').innerHTML=page1+page2;
+}
+
 </script>
 <script>
 /* ---------------- LEASE MANDATE ---------------- */
@@ -1915,8 +2104,8 @@ function addBlock(kind){
   flash("Page added \u2014 click into it and type.");
 }
 
-const RENDERERS={deals:()=>renderDeals(),upload:()=>renderUpload(),quote:()=>renderQuote(),appl:()=>renderAppl(),mand:()=>renderMand(),lease:()=>renderLease()};
-let STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1};
+const RENDERERS={deals:()=>renderDeals(),upload:()=>renderUpload(),quote:()=>renderQuote(),appl:()=>renderAppl(),mand:()=>renderMand(),lease:()=>renderLease(),claim:()=>renderClaim()};
+let STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1,claim:1};
 function renderDoc(k){
   if(OV[k]){STALE[k]=0;return}          // hand-edited: never overwrite
   try{RENDERERS[k]()}catch(e){console.error('render '+k,e)}
@@ -1926,18 +2115,18 @@ function renderDoc(k){
 function markStale(){Object.keys(STALE).forEach(k=>{if(k!==CUR)STALE[k]=1})}
 function render(){
   try{sideToggles()}catch(e){}
-  renderDoc(CUR); markStale(); requestAnimationFrame(fitDocWidth);
+  renderDoc(CUR); markStale(); try{claimWatch()}catch(e){} requestAnimationFrame(fitDocWidth);
   if(EDIT)setEditable(true);
   updEditUI();
   const ref=V('ref')||"Document";
-  const T={deals:"DEALS",upload:"DOCUMENTS",quote:"QUOTE",appl:"RENTAL APPLICATION",mand:"LEASE MANDATE",lease:"LEASE AGREEMENT"}[CUR]||"EMMUNAH";
+  const T={deals:"DEALS",upload:"DOCUMENTS",quote:"QUOTE",appl:"RENTAL APPLICATION",mand:"LEASE MANDATE",lease:"LEASE AGREEMENT",claim:"CLAIM FORM"}[CUR]||"EMMUNAH";
   document.title=ref.toUpperCase()+" - "+T;
   persist();
 }
 
 const KEY='emmunah_suite_v1';
 function snapshot(){
-  const o={fees:fees.map(f=>({...f})),chk:{}};
+  const o={fees:fees.map(f=>({...f})),claim:claimLines?claimLines.map(l=>({...l})):null,chk:{}};
   FIELDS.forEach(f=>{if(EL(f))o[f]=EL(f).value});
   CHK.forEach(k=>{o.chk[k]=CK(k)});
   return o;
@@ -1949,13 +2138,14 @@ function restore(){
   FIELDS.forEach(f=>{if(EL(f)&&o[f]!==undefined)EL(f).value=o[f]});
   if(o.chk)CHK.forEach(k=>setCK(k,o.chk[k]));
   if(o.fees&&o.fees.length)fees=o.fees.map(f=>({...f}));
+  claimLines=(o.claim&&o.claim.length)?o.claim.map(l=>({...l})):null;
   EL('adminOther').disabled=EL('adminSel').value!=="__other";
   return true;
 }
 function newDeal(){
   if(!confirm("Clear all fields and start a new deal?"))return;
   try{localStorage.removeItem(KEY);localStorage.removeItem(OVK)}catch(e){}
-  OV={};EDIT=false;CURRENT_DEAL_ID=null;STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1};
+  OV={};EDIT=false;CURRENT_DEAL_ID=null;claimLines=null;CLAIM_LAST=null;STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1,claim:1};
   FIELDS.forEach(f=>{const e=EL(f);if(e&&e.tagName!=="SELECT")e.value=""});
   CHK.forEach(k=>setCK(k,false));
   const ds=EL('d_stage');if(ds)ds.value=STAGES[0];
@@ -2008,13 +2198,14 @@ function loadDeal(i){
   FIELDS.forEach(f=>{if(EL(f))EL(f).value=(d.data[f]!==undefined?d.data[f]:'')});
   CHK.forEach(k=>setCK(k,d.data.chk?d.data.chk[k]:false));
   fees=(d.data.fees&&d.data.fees.length)?d.data.fees.map(f=>({...f})):STD.map(f=>({...f}));
+  claimLines=(d.data.claim&&d.data.claim.length)?d.data.claim.map(l=>({...l})):null;CLAIM_LAST=null;
   OV={};
   if(d.id){try{OV=JSON.parse(LSget('emmunah_ov_'+d.id)||'{}')||{}}catch(e){OV={}}}
   saveOV();EDIT=false;clearAutofill();
   setDefaults();
   EL('adminOther').disabled=EL('adminSel').value!=='__other';
-  renderFees();
-  STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1};
+  renderFees();renderClaimRows();
+  STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1,claim:1};
   render();applyOV();updEditUI();
   flash('Loaded '+(d.ref||'deal')+'.');
 }
@@ -2562,6 +2753,7 @@ const DOCTYPES={
   lease:{label:"Lease agreement",tint:"#185fa5"},
   mandate:{label:"Lease mandate",tint:"#7f77dd"},
   quote:{label:"Quotation",tint:"#8a5a08"},
+  claim:{label:"Claim form",tint:"#2c7a25"},
   id:{label:"ID document",tint:"#5f5e5a"},
   payslip:{label:"Payslip",tint:"#5f5e5a"},
   bankconf:{label:"Bank confirmation letter",tint:"#5f5e5a"},
@@ -3342,7 +3534,7 @@ function endFill(){
   F.got.forEach(g=>{const e=EL(g.id);const p=e&&e.closest&&e.closest('.panel');
     if(p&&p.classList.contains('shut')){p.classList.remove('shut');const h=p.querySelector(':scope > h2');if(h)h.setAttribute('aria-expanded','true');
       if(p.dataset.k&&typeof UI==='object'&&UI.shut){UI.shut[p.dataset.k]=0;try{saveUI()}catch(x){}}}});
-  renderFees(); STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1}; render();
+  renderFees(); STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1,claim:1}; render();
   try{markDirty()}catch(x){}
   return F;
 }
@@ -3928,17 +4120,17 @@ function copyScreening(){
   else fallbackCopy(t,done);
 }
 /* ---- email the final documents to the tenant, the landlord and the rentals office ---- */
-const SENDGEN=[['lease','lease','Lease agreement'],['mand','mandate','Lease mandate'],['quote','quote','Quotation'],['appl','application','Rental application']];
+const SENDGEN=[['lease','lease','Lease agreement'],['mand','mandate','Lease mandate'],['quote','quote','Quotation'],['appl','application','Rental application'],['claim','claim','Claim form']];
 const SENDUP=['lease','mandate','quote','application','pop'];
 const SENDTO=[
   {k:'tenant',label:'Tenant',email:()=>V('l_temail')||V('a_email'),name:()=>V('l_tenant')||tenantName(),def:['lease','quote','pop']},
   {k:'landlord',label:'Landlord',email:()=>V('m_email'),name:()=>V('m_owner'),def:['lease','mandate']},
-  {k:'office',label:'Rentals office',email:()=>MANAGER.email,name:()=>MANAGER.name,def:['lease','mandate','application','pop']}
+  {k:'office',label:'Rentals office',email:()=>MANAGER.email,name:()=>MANAGER.name,def:['lease','mandate','application','pop','claim']}
 ];
 let SENDSEL={}, SENDKEY='', SENDMAIL={};
 function sendItems(){
   const up=DOCS.filter(d=>SENDUP.includes(d.type)&&(d.file||d.img)).map(d=>({id:'u:'+DOCS.indexOf(d),kind:d.type,label:docFileName(d).replace(/\.[a-z0-9]+$/i,''),up:1,doc:d}));
-  const gen=SENDGEN.filter(([k])=>k!=='appl'||V('a_first')||V('a_last')).map(([k,kind,label])=>({id:'g:'+k,kind,label:label+' (from suite)',gen:k}));
+  const gen=SENDGEN.filter(([k])=>(k!=='appl'||V('a_first')||V('a_last'))&&(k!=='claim'||claimClosed())).map(([k,kind,label])=>({id:'g:'+k,kind,label:label+' (from suite)',gen:k}));
   return up.concat(gen);
 }
 function sendDefaults(items){
@@ -4474,10 +4666,10 @@ function wipeAll(){
   FIELDS.forEach(f=>{const e=EL(f);if(!e)return;if(e.tagName!=='SELECT')e.value='';else e.selectedIndex=0});
   EL('adminOther').disabled=true;
   CHK.forEach(k=>setCK(k,false));
-  fees=STD.map(f=>({...f}));
+  fees=STD.map(f=>({...f}));claimLines=null;
   clearDocs();clearAutofill();
   setDefaults();renderFees();
-  STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1};
+  STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1,claim:1};
   render();renderHist();
   flash('All stored data erased from this browser.');
 }
@@ -4561,7 +4753,7 @@ function newEnquiry(pid){
   if(!p){flash('Pick or save a property first.');return}
   if(!confirm('Start a new enquiry on '+p.ref+'?\n\nSave the current deal first if you changed it.'))return;
   try{localStorage.removeItem(KEY);localStorage.removeItem(OVK);localStorage.removeItem(CURK)}catch(e){}
-  OV={};EDIT=false;CURRENT_DEAL_ID=null;STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1};
+  OV={};EDIT=false;CURRENT_DEAL_ID=null;claimLines=null;CLAIM_LAST=null;STALE={deals:1,quote:1,appl:1,mand:1,lease:1,upload:1,claim:1};
   FIELDS.forEach(f=>{const e=EL(f);if(e&&e.tagName!=="SELECT")e.value=""});
   CHK.forEach(k=>setCK(k,false));
   EL('d_stage').value=STAGES[0];
@@ -5201,9 +5393,9 @@ function ui4Init(){
   const bb=EL('brandbar');
   if(bb){const sc=()=>{const y=window.scrollY;if(y>90)bb.classList.add('shrunk');else if(y<=4)bb.classList.remove('shrunk')};
     window.addEventListener('scroll',sc,{passive:true}); sc();}
-  renderHist();
+  renderHist();renderClaimRows();
   render();applyOV();
-  ['quote','appl','mand','lease'].forEach(k=>{try{fitPages(EL('d-'+k))}catch(e){}});
+  ['quote','appl','mand','lease','claim'].forEach(k=>{try{fitPages(EL('d-'+k))}catch(e){}});
   updEditUI();
   try{uiInit()}catch(e){console.error('uiInit',e)}
   try{ui3Init()}catch(e){console.error('ui3Init',e)}
